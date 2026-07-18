@@ -22,8 +22,8 @@ bool ai_init(const char *model_path) {
         return true; // Already initialized
     }
 
-    // Set the silent log callback to keep shell output clean
-    llama_log_set(silent_log_callback, NULL);
+    // Set the silent log callback (temporarily disabled for crash debugging)
+    // llama_log_set(silent_log_callback, NULL);
 
     // Initialize backend
     llama_backend_init();
@@ -64,9 +64,12 @@ void ai_query(const char *prompt) {
         fprintf(stderr, "\ncshell: AI engine is not initialized\n");
         return;
     }
+    printf("[debug] ai_query starting...\n"); fflush(stdout);
 
     // 1. Clear context memory to start fresh
     llama_memory_clear(llama_get_memory(ctx), true);
+
+    printf("[debug] Clear memory done. Defining messages...\n"); fflush(stdout);
 
     // 2. Format the query using the model's chat template
     struct llama_chat_message chat[2];
@@ -75,9 +78,10 @@ void ai_query(const char *prompt) {
     chat[1].role = "user";
     chat[1].content = prompt;
 
+    printf("[debug] Fetching chat template...\n"); fflush(stdout);
     const char * tmpl = llama_model_chat_template(model, NULL);
+    printf("[debug] Chat template fetched: %s\n", tmpl ? "non-NULL" : "NULL"); fflush(stdout);
     if (tmpl == NULL) {
-        // Fallback to default ChatML template if not specified in model metadata
         tmpl = "{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}";
     }
 
@@ -88,7 +92,9 @@ void ai_query(const char *prompt) {
         return;
     }
 
+    printf("[debug] Applying template (buf_size=%d)...\n", buf_size); fflush(stdout);
     int32_t formatted_len = llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
+    printf("[debug] Template applied. formatted_len=%d\n", formatted_len); fflush(stdout);
     if (formatted_len > buf_size) {
         buf_size = formatted_len + 1;
         char * new_prompt = realloc(formatted_prompt, buf_size);
@@ -98,11 +104,13 @@ void ai_query(const char *prompt) {
             return;
         }
         formatted_prompt = new_prompt;
+        printf("[debug] Re-applying template (buf_size=%d)...\n", buf_size); fflush(stdout);
         llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
     }
 
     // 3. Tokenize formatted prompt
     int32_t n_tokens_max = formatted_len + 16;
+    printf("[debug] Allocating token buffer (n_tokens_max=%d)...\n", n_tokens_max); fflush(stdout);
     llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
     if (tokens == NULL) {
         fprintf(stderr, "\ncshell: out of memory allocating tokens\n");
@@ -110,7 +118,9 @@ void ai_query(const char *prompt) {
         return;
     }
 
+    printf("[debug] Tokenizing formatted prompt...\n"); fflush(stdout);
     int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
+    printf("[debug] Tokenization completed. n_tokens=%d\n", n_tokens); fflush(stdout);
     if (n_tokens < 0) {
         free(tokens);
         n_tokens_max = -n_tokens;
@@ -126,6 +136,7 @@ void ai_query(const char *prompt) {
     free(formatted_prompt); // Done with the formatted string buffer
 
     // 3. Prepare batch for prompt evaluation
+    printf("[debug] Initializing batch for %d tokens...\n", n_tokens); fflush(stdout);
     llama_batch batch = llama_batch_init(n_tokens, 0, 1);
     for (int32_t i = 0; i < n_tokens; i++) {
         batch.token[i] = tokens[i];
@@ -146,6 +157,7 @@ void ai_query(const char *prompt) {
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
     // 5. Evaluate the prompt tokens
+    printf("[debug] Decoding prompt...\n"); fflush(stdout);
     if (llama_decode(ctx, batch) != 0) {
         fprintf(stderr, "\ncshell: failed to decode prompt\n");
         llama_sampler_free(smpl);
@@ -154,6 +166,7 @@ void ai_query(const char *prompt) {
         return;
     }
 
+    printf("[debug] Prompt decoded. Sampling first token...\n"); fflush(stdout);
     printf("\n[AI Assistant]:\n");
     fflush(stdout);
 
