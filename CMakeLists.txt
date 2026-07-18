@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(cshell C)
+project(cshell C CXX)
 
 # Set standard C compilation flags
 set(CMAKE_C_STANDARD 11)
