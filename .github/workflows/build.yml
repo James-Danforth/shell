@@ -26,6 +26,10 @@ jobs:
         key: ${{ matrix.os }}-ccache
         variant: ${{ matrix.os == 'windows-latest' && 'sccache' || 'ccache' }}
 
+    - name: Set up MSVC Developer Command Prompt
+      if: matrix.os == 'windows-latest'
+      uses: ilammy/msvc-dev-cmd@v1
+
     - name: Configure CMake
       run: |
         if [ "${{ matrix.os }}" == "windows-latest" ]; then
