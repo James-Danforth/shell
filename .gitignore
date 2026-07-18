@@ -1,0 +1,27 @@
+# Large Model Weights
+model.gguf
+*.gguf
+
+# Build Output Directories
+build/
+bin/
+lib/
+out/
+dist/
+
+# CMake temporary files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# VS / MSVC local config and artifacts
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.dir/
+Debug/
+Release/
+x64/
