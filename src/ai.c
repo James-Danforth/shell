@@ -22,8 +22,8 @@ bool ai_init(const char *model_path) {
         return true; // Already initialized
     }
 
-    // Set the silent log callback
-    llama_log_set(silent_log_callback, NULL);
+    // Set the silent log callback (temporarily disabled to print loading errors)
+    // llama_log_set(silent_log_callback, NULL);
 
     // Initialize backend
     llama_backend_init();
