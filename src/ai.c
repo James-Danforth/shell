@@ -22,6 +22,137 @@ static struct llama_model * model = NULL;
 static struct llama_context * ctx = NULL;
 static const struct llama_vocab * vocab = NULL;
 
+#define MAX_HISTORY 32
+static struct llama_chat_message history[MAX_HISTORY];
+static int history_count = 0;
+
+static void clear_history(void) {
+    for (int i = 0; i < history_count; i++) {
+        free((void*)history[i].role);
+        free((void*)history[i].content);
+    }
+    history_count = 0;
+}
+
+static void add_history_message(const char *role, const char *content) {
+    if (history_count >= MAX_HISTORY) {
+        free((void*)history[0].role);
+        free((void*)history[0].content);
+        for (int i = 1; i < history_count; i++) {
+            history[i - 1] = history[i];
+        }
+        history_count--;
+    }
+    history[history_count].role = strdup(role);
+    history[history_count].content = strdup(content);
+    history_count++;
+}
+
+static int estimate_history_tokens(void) {
+    int total_chars = 0;
+    for (int i = 0; i < history_count; i++) {
+        total_chars += (int)strlen(history[i].role);
+        total_chars += (int)strlen(history[i].content);
+    }
+    return total_chars / 4;
+}
+
+static void prune_history_if_needed(void) {
+    if (estimate_history_tokens() < 1500) {
+        return;
+    }
+    if (history_count > 6) {
+        int discard_count = 4;
+        for (int i = 1; i <= discard_count; i++) {
+            free((void*)history[i].role);
+            free((void*)history[i].content);
+        }
+        for (int i = 1 + discard_count; i < history_count; i++) {
+            history[i - discard_count] = history[i];
+        }
+        history_count -= discard_count;
+
+        for (int i = history_count; i > 1; i--) {
+            history[i] = history[i - 1];
+        }
+        history[1].role = strdup("system");
+        history[1].content = strdup("[System Note: Older conversation turns have been pruned to fit within the local context window.]");
+        history_count++;
+    }
+}
+
+static bool is_write_command(const char *cmd) {
+    char cmd_lower[512];
+    size_t len = strlen(cmd);
+    if (len >= sizeof(cmd_lower)) {
+        len = sizeof(cmd_lower) - 1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = cmd[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        cmd_lower[i] = c;
+    }
+    cmd_lower[len] = '\0';
+
+    const char *write_keywords[] = {
+        ">", "echo", "rm", "del", "mkdir", "rmdir", "gcc", "clang",
+        "cmake", "make", "git", "mv", "cp", "copy", "touch", "write",
+        "create", "delete", "remove", "compile", "build"
+    };
+    int num_keywords = sizeof(write_keywords) / sizeof(write_keywords[0]);
+    for (int i = 0; i < num_keywords; i++) {
+        if (strstr(cmd_lower, write_keywords[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static char *capture_command_output(const char *cmd) {
+    size_t output_size = 4096;
+    char *output = malloc(output_size);
+    if (output == NULL) return NULL;
+    output[0] = '\0';
+
+#ifdef _WIN32
+    FILE *p = _popen(cmd, "r");
+#else
+    FILE *p = popen(cmd, "r");
+#endif
+
+    if (p == NULL) {
+        snprintf(output, output_size, "Error: Failed to execute command.\n");
+        return output;
+    }
+
+    char line[256];
+    size_t current_len = 0;
+    while (fgets(line, sizeof(line), p) != NULL) {
+        size_t line_len = strlen(line);
+        if (current_len + line_len < output_size - 1) {
+            strcat(output, line);
+            current_len += line_len;
+        } else {
+            output_size *= 2;
+            char *new_out = realloc(output, output_size);
+            if (new_out == NULL) {
+                break;
+            }
+            output = new_out;
+            strcat(output, line);
+            current_len += line_len;
+        }
+    }
+
+#ifdef _WIN32
+    _pclose(p);
+#else
+    pclose(p);
+#endif
+
+    return output;
+}
+
 // Callback to suppress loading logs to keep the shell prompt looking clean
 static void silent_log_callback(enum ggml_log_level level, const char * text, void * user_data) {
     (void)level;
@@ -248,14 +379,7 @@ void ai_query(const char *prompt) {
         strcpy(cwd, "unknown");
     }
 
-    // 1. Clear context memory to start fresh
-    llama_memory_clear(llama_get_memory(ctx), true);
-
-    // 2. Format the query using the model's chat template
-    struct llama_chat_message chat[2];
-    chat[0].role = "system";
-    
-    // Custom system prompt that provides current directory and instructs the AI to return executable terminal commands.
+    // Allocate system prompt on heap
     char *sys_prompt = malloc(32768);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\ncshell: out of memory allocating system prompt\n");
@@ -278,219 +402,252 @@ void ai_query(const char *prompt) {
     // Append directory structure and file contents to system prompt
     append_directory_context(sys_prompt, 32768, prompt);
 
-    chat[0].content = sys_prompt;
-    chat[1].role = "user";
-    chat[1].content = prompt;
-
-    const char * tmpl = llama_model_chat_template(model, NULL);
-    if (tmpl == NULL) {
-        // Fallback to default ChatML template if not specified in model metadata
-        tmpl = "{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}";
+    // Initialize or update index 0 system prompt in history
+    if (history_count == 0) {
+        add_history_message("system", sys_prompt);
+    } else {
+        free((void*)history[0].content);
+        history[0].content = strdup(sys_prompt);
     }
+    free(sys_prompt);
 
-    int32_t buf_size = 2 * (strlen(chat[0].content) + strlen(chat[1].content) + 256);
-    char * formatted_prompt = malloc(buf_size);
-    if (formatted_prompt == NULL) {
-        fprintf(stderr, "\ncshell: out of memory allocating format buffer\n");
-        return;
-    }
+    // Add user's prompt to history
+    add_history_message("user", prompt);
 
-    int32_t formatted_len = llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
-    if (formatted_len > buf_size) {
-        buf_size = formatted_len + 1;
-        char * new_prompt = realloc(formatted_prompt, buf_size);
-        if (new_prompt == NULL) {
-            free(formatted_prompt);
-            fprintf(stderr, "\ncshell: out of memory reallocating format buffer\n");
-            return;
+    // ReAct Agent Loop
+    bool continue_agent_loop = true;
+    int loop_iterations = 0;
+
+    while (continue_agent_loop && loop_iterations < 5) {
+        loop_iterations++;
+        
+        prune_history_if_needed();
+
+        // 1. Format prompt using chat template
+        const char * tmpl = llama_model_chat_template(model, NULL);
+        if (tmpl == NULL) {
+            tmpl = "{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}";
         }
-        formatted_prompt = new_prompt;
-        llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
-    }
 
-    // 3. Tokenize formatted prompt
-    int32_t n_tokens_max = formatted_len + 16;
-    llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
-    if (tokens == NULL) {
-        fprintf(stderr, "\ncshell: out of memory allocating tokens\n");
-        free(formatted_prompt);
-        return;
-    }
-
-    int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
-    if (n_tokens < 0) {
-        free(tokens);
-        n_tokens_max = -n_tokens;
-        tokens = malloc(n_tokens_max * sizeof(llama_token));
-        n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
-        if (n_tokens < 0) {
-            fprintf(stderr, "\ncshell: failed to tokenize prompt\n");
-            free(formatted_prompt);
-            return;
+        size_t total_chat_chars = 0;
+        for (int i = 0; i < history_count; i++) {
+            total_chat_chars += strlen(history[i].content);
         }
-    }
-
-    free(formatted_prompt); // Done with the formatted string buffer
-
-    // 3. Prepare batch for prompt evaluation
-    llama_batch batch = llama_batch_init(n_tokens, 0, 1);
-    for (int32_t i = 0; i < n_tokens; i++) {
-        batch.token[i] = tokens[i];
-        batch.pos[i] = i;
-        batch.n_seq_id[i] = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i] = (i == n_tokens - 1) ? 1 : 0; // Only generate logits for the final prompt token
-    }
-    batch.n_tokens = n_tokens;
-
-    // 4. Initialize sampler chain
-    struct llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-    struct llama_sampler * smpl = llama_sampler_chain_init(sparams);
-    
-    // Add standard sampling stages: temp, top_p, greedy
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-
-    // 5. Evaluate the prompt tokens
-    if (llama_decode(ctx, batch) != 0) {
-        fprintf(stderr, "\ncshell: failed to decode prompt\n");
-        llama_sampler_free(smpl);
-        llama_batch_free(batch);
-        free(tokens);
-        return;
-    }
-
-    // Print assistant header
-    printf("\n[AI Assistant]:\n");
-    fflush(stdout);
-
-    // 6. Token generation loop
-    int32_t n_past = n_tokens;
-    int32_t n_decode = 0;
-    int32_t max_tokens = 256; // Max tokens limit per query
-    
-    llama_token new_token = llama_sampler_sample(smpl, ctx, -1);
-    char buf[256];
-
-    // State machine for command interception
-    char response[1024] = "";
-    int response_len = 0;
-    bool is_command = false;
-    bool checked_prefix = false;
-
-    while (n_decode < max_tokens) {
-        if (llama_vocab_is_eog(vocab, new_token)) {
+        int32_t buf_size = 2 * total_chat_chars + 1024;
+        char * formatted_prompt = malloc(buf_size);
+        if (formatted_prompt == NULL) {
+            fprintf(stderr, "\ncshell: out of memory allocating format buffer\n");
             break;
         }
 
-        // Print token piece to stdout
-        int32_t n = llama_token_to_piece(vocab, new_token, buf, sizeof(buf) - 1, 0, true);
-        if (n > 0) {
-            buf[n] = '\0';
-
-            // Accumulate characters into response
-            if (response_len + n < sizeof(response) - 1) {
-                memcpy(response + response_len, buf, n);
-                response_len += n;
-                response[response_len] = '\0';
+        int32_t formatted_len = llama_chat_apply_template(tmpl, history, history_count, true, formatted_prompt, buf_size);
+        if (formatted_len > buf_size) {
+            buf_size = formatted_len + 1;
+            char * new_prompt = realloc(formatted_prompt, buf_size);
+            if (new_prompt == NULL) {
+                free(formatted_prompt);
+                fprintf(stderr, "\ncshell: out of memory reallocating format buffer\n");
+                break;
             }
-
-            // Check if response is starting with COMMAND:
-            if (!checked_prefix && response_len >= 8) {
-                checked_prefix = true;
-                if (strncmp(response, "COMMAND:", 8) == 0) {
-                    is_command = true;
-                } else {
-                    // Not a command, print everything accumulated so far
-                    printf("%s", response);
-                    fflush(stdout);
-                }
-            } else if (checked_prefix && !is_command) {
-                // Not a command, normal stream printing
-                printf("%s", buf);
-                fflush(stdout);
-            }
+            formatted_prompt = new_prompt;
+            llama_chat_apply_template(tmpl, history, history_count, true, formatted_prompt, buf_size);
         }
 
-        // Prepare batch for next token decode
-        batch.token[0] = new_token;
-        batch.pos[0] = n_past;
-        batch.n_seq_id[0] = 1;
-        batch.seq_id[0][0] = 0;
-        batch.logits[0] = 1;
-        batch.n_tokens = 1;
+        // 2. Tokenize formatted prompt
+        int32_t n_tokens_max = formatted_len + 16;
+        llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
+        if (tokens == NULL) {
+            free(formatted_prompt);
+            break;
+        }
+
+        int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
+        if (n_tokens < 0) {
+            free(tokens);
+            n_tokens_max = -n_tokens;
+            tokens = malloc(n_tokens_max * sizeof(llama_token));
+            n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
+            if (n_tokens < 0) {
+                fprintf(stderr, "\ncshell: failed to tokenize prompt\n");
+                free(formatted_prompt);
+                break;
+            }
+        }
+        free(formatted_prompt);
+
+        // 3. Clear KV cache and decode prompt
+        llama_memory_clear(llama_get_memory(ctx), true);
+
+        llama_batch batch = llama_batch_init(n_tokens, 0, 1);
+        for (int32_t i = 0; i < n_tokens; i++) {
+            batch.token[i] = tokens[i];
+            batch.pos[i] = i;
+            batch.n_seq_id[i] = 1;
+            batch.seq_id[i][0] = 0;
+            batch.logits[i] = (i == n_tokens - 1) ? 1 : 0;
+        }
+        batch.n_tokens = n_tokens;
 
         if (llama_decode(ctx, batch) != 0) {
-            fprintf(stderr, "\ncshell: failed to decode generated token\n");
+            fprintf(stderr, "\ncshell: failed to decode prompt\n");
+            llama_batch_free(batch);
+            free(tokens);
             break;
         }
+        free(tokens);
 
-        n_past++;
-        n_decode++;
+        // 4. Initialize sampler chain
+        struct llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+        struct llama_sampler * smpl = llama_sampler_chain_init(sparams);
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
-        new_token = llama_sampler_sample(smpl, ctx, -1);
-    }
-
-    // Flush any leftover text if the output was very short and never checked prefix
-    if (!checked_prefix) {
-        printf("%s", response);
+        // Print assistant header
+        printf("\n[AI Assistant]:\n");
         fflush(stdout);
-    }
 
-    printf("\n\n");
-    fflush(stdout);
+        // 5. Token generation loop
+        int32_t n_past = n_tokens;
+        int32_t n_decode = 0;
+        int32_t max_tokens = 256;
+        
+        llama_token new_token = llama_sampler_sample(smpl, ctx, -1);
+        char buf[256];
 
-    // 7. Parse and execute suggested command if triggered
-    if (is_command) {
-        char *cmd = response + 8;
-        // Trim leading whitespace
-        while (*cmd == ' ' || *cmd == '\t' || *cmd == '\r' || *cmd == '\n') {
-            cmd++;
-        }
-        // Trim trailing whitespace
-        int cmd_len = (int)strlen(cmd);
-        while (cmd_len > 0 && (cmd[cmd_len - 1] == ' ' || cmd[cmd_len - 1] == '\t' || cmd[cmd_len - 1] == '\r' || cmd[cmd_len - 1] == '\n')) {
-            cmd[cmd_len - 1] = '\0';
-            cmd_len--;
-        }
+        char response[1024] = "";
+        int response_len = 0;
+        bool is_command = false;
+        bool checked_prefix = false;
 
-        if (strlen(cmd) > 0) {
-            printf("[AI suggested command]: %s\n", cmd);
-            printf("Run this command? (y/n) [y]: ");
-            fflush(stdout);
-
-            int choice_char = getchar();
-            // If user typed some other character, read remainder of the line to clear buffer
-            if (choice_char != '\n' && choice_char != EOF) {
-                int ch;
-                while ((ch = getchar()) != '\n' && ch != EOF);
+        while (n_decode < max_tokens) {
+            if (llama_vocab_is_eog(vocab, new_token)) {
+                break;
             }
 
-            if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
-                printf("\nExecuting command...\n\n");
-                int cmd_argc = 0;
-                char **cmd_argv = parse_input(cmd, &cmd_argc);
-                if (cmd_argv != NULL) {
-                    execute_command(cmd_argv, cmd_argc);
-                    free_parsed_input(cmd_argv, cmd_argc);
+            int32_t n = llama_token_to_piece(vocab, new_token, buf, sizeof(buf) - 1, 0, true);
+            if (n > 0) {
+                buf[n] = '\0';
+
+                if (response_len + n < sizeof(response) - 1) {
+                    memcpy(response + response_len, buf, n);
+                    response_len += n;
+                    response[response_len] = '\0';
+                }
+
+                if (!checked_prefix && response_len >= 8) {
+                    checked_prefix = true;
+                    if (strncmp(response, "COMMAND:", 8) == 0) {
+                        is_command = true;
+                    } else {
+                        printf("%s", response);
+                        fflush(stdout);
+                    }
+                } else if (checked_prefix && !is_command) {
+                    printf("%s", buf);
+                    fflush(stdout);
+                }
+            }
+
+            batch.token[0] = new_token;
+            batch.pos[0] = n_past;
+            batch.n_seq_id[0] = 1;
+            batch.seq_id[0][0] = 0;
+            batch.logits[0] = 1;
+            batch.n_tokens = 1;
+
+            if (llama_decode(ctx, batch) != 0) {
+                break;
+            }
+
+            n_past++;
+            n_decode++;
+            new_token = llama_sampler_sample(smpl, ctx, -1);
+        }
+
+        if (!checked_prefix) {
+            printf("%s", response);
+            fflush(stdout);
+        }
+
+        printf("\n\n");
+        fflush(stdout);
+
+        llama_sampler_free(smpl);
+        llama_batch_free(batch);
+
+        // 6. Handle agent action feedback
+        if (is_command) {
+            char *cmd = response + 8;
+            while (*cmd == ' ' || *cmd == '\t' || *cmd == '\r' || *cmd == '\n') {
+                cmd++;
+            }
+            int cmd_len = (int)strlen(cmd);
+            while (cmd_len > 0 && (cmd[cmd_len - 1] == ' ' || cmd[cmd_len - 1] == '\t' || cmd[cmd_len - 1] == '\r' || cmd[cmd_len - 1] == '\n')) {
+                cmd[cmd_len - 1] = '\0';
+                cmd_len--;
+            }
+
+            if (strlen(cmd) > 0) {
+                bool write_op = is_write_command(cmd);
+                bool run_cmd = false;
+
+                if (write_op) {
+                    printf("[AI requested write command]: %s\n", cmd);
+                    printf("Run this write command? (y/n) [y]: ");
+                    fflush(stdout);
+
+                    int choice_char = getchar();
+                    if (choice_char != '\n' && choice_char != EOF) {
+                        int ch;
+                        while ((ch = getchar()) != '\n' && ch != EOF);
+                    }
+                    if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                        run_cmd = true;
+                    }
+                } else {
+                    // Read-only operations are run automatically for smooth integration
+                    printf("[AI automatically running read command]: %s\n", cmd);
+                    fflush(stdout);
+                    run_cmd = true;
+                }
+
+                if (run_cmd) {
+                    printf("Executing command...\n");
+                    fflush(stdout);
+                    char *cmd_out = capture_command_output(cmd);
+                    if (cmd_out != NULL) {
+                        printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
+                        fflush(stdout);
+
+                        char observation[4096];
+                        snprintf(observation, sizeof(observation), "Observation from command '%s':\n%s", cmd, cmd_out);
+
+                        add_history_message("assistant", response);
+                        add_history_message("user", observation);
+                        free(cmd_out);
+                    } else {
+                        add_history_message("assistant", response);
+                        add_history_message("user", "Observation: Command returned no output.");
+                    }
+                } else {
+                    printf("Command execution cancelled.\n\n");
+                    add_history_message("assistant", response);
+                    add_history_message("user", "Observation: Command cancelled by user.");
                 }
             } else {
-                printf("Command execution cancelled.\n");
+                continue_agent_loop = false;
             }
-            printf("\n");
-            fflush(stdout);
+        } else {
+            // Textual assistant message completes the loop
+            add_history_message("assistant", response);
+            continue_agent_loop = false;
         }
     }
-
-    // Clean up local resources
-    llama_sampler_free(smpl);
-    llama_batch_free(batch);
-    free(tokens);
-    free(sys_prompt);
 }
 
 void ai_cleanup(void) {
+    clear_history();
     if (ctx != NULL) {
         llama_free(ctx);
         ctx = NULL;
