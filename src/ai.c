@@ -22,8 +22,8 @@ bool ai_init(const char *model_path) {
         return true; // Already initialized
     }
 
-    // Set the silent log callback (temporarily disabled to print loading errors)
-    // llama_log_set(silent_log_callback, NULL);
+    // Set the silent log callback to keep shell output clean
+    llama_log_set(silent_log_callback, NULL);
 
     // Initialize backend
     llama_backend_init();
@@ -68,26 +68,62 @@ void ai_query(const char *prompt) {
     // 1. Clear context memory to start fresh
     llama_memory_clear(llama_get_memory(ctx), true);
 
-    // 2. Tokenize prompt
-    int32_t n_tokens_max = (int32_t)strlen(prompt) + 16;
-    llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
-    if (tokens == NULL) {
-        fprintf(stderr, "\ncshell: out of memory allocating tokens\n");
+    // 2. Format the query using the model's chat template
+    struct llama_chat_message chat[2];
+    chat[0].role = "system";
+    chat[0].content = "You are a helpful, concise AI coding and shell assistant. Give short, direct answers. Suggest terminal commands where appropriate.";
+    chat[1].role = "user";
+    chat[1].content = prompt;
+
+    const char * tmpl = llama_model_chat_template(model, NULL);
+    if (tmpl == NULL) {
+        // Fallback to default ChatML template if not specified in model metadata
+        tmpl = "{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}";
+    }
+
+    int32_t buf_size = 2 * (strlen(chat[0].content) + strlen(chat[1].content) + 256);
+    char * formatted_prompt = malloc(buf_size);
+    if (formatted_prompt == NULL) {
+        fprintf(stderr, "\ncshell: out of memory allocating format buffer\n");
         return;
     }
 
-    int32_t n_tokens = llama_tokenize(vocab, prompt, (int32_t)strlen(prompt), tokens, n_tokens_max, true, true);
+    int32_t formatted_len = llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
+    if (formatted_len > buf_size) {
+        buf_size = formatted_len + 1;
+        char * new_prompt = realloc(formatted_prompt, buf_size);
+        if (new_prompt == NULL) {
+            free(formatted_prompt);
+            fprintf(stderr, "\ncshell: out of memory reallocating format buffer\n");
+            return;
+        }
+        formatted_prompt = new_prompt;
+        llama_chat_apply_template(tmpl, chat, 2, true, formatted_prompt, buf_size);
+    }
+
+    // 3. Tokenize formatted prompt
+    int32_t n_tokens_max = formatted_len + 16;
+    llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
+    if (tokens == NULL) {
+        fprintf(stderr, "\ncshell: out of memory allocating tokens\n");
+        free(formatted_prompt);
+        return;
+    }
+
+    int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
     if (n_tokens < 0) {
-        // Tokenization buffer too small, retry with exact size required
         free(tokens);
         n_tokens_max = -n_tokens;
         tokens = malloc(n_tokens_max * sizeof(llama_token));
-        n_tokens = llama_tokenize(vocab, prompt, (int32_t)strlen(prompt), tokens, n_tokens_max, true, true);
+        n_tokens = llama_tokenize(vocab, formatted_prompt, formatted_len, tokens, n_tokens_max, true, true);
         if (n_tokens < 0) {
             fprintf(stderr, "\ncshell: failed to tokenize prompt\n");
+            free(formatted_prompt);
             return;
         }
     }
+
+    free(formatted_prompt); // Done with the formatted string buffer
 
     // 3. Prepare batch for prompt evaluation
     llama_batch batch = llama_batch_init(n_tokens, 0, 1);
