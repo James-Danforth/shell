@@ -3,6 +3,7 @@
 #include <string.h>
 #include "parser.h"
 #include "executor.h"
+#include "ai.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -46,10 +47,12 @@ int main(int argc, char **argv) {
     (void)argv;
     
     char line[MAX_LINE];
+    bool ai_loaded = false;
 
     printf("==========================================\n");
-    printf(" Welcome to CShell (Skeleton Version)     \n");
+    printf(" Welcome to CShell (AI-Capable Version)  \n");
     printf(" Portability: Windows & Linux             \n");
+    printf(" Prefix queries with '?' to ask AI.       \n");
     printf(" Type 'help' to see built-in commands.    \n");
     printf("==========================================\n\n");
 
@@ -71,32 +74,30 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        /*
-         * ====================================================================
-         * FUTURE AI INTEGRATION HOOKS (llama.cpp)
-         * ====================================================================
-         * 
-         * Option C (Embedded C API) will be integrated here:
-         * 
-         * 1. Interactive AI Assistant Prefix (e.g. "?how do I check memory")
-         *    if (line[0] == '?') {
-         *        // Extract prompt: char *prompt = &line[1];
-         *        // Invoke llama.cpp direct C API inference context:
-         *        // run_llama_inference(llama_ctx, prompt);
-         *        continue;
-         *    }
-         * 
-         * 2. Command suggestions on failure:
-         *    If execute_command fails, we can catch the error and pass the command to
-         *    llama.cpp context for an autocomplete suggestion or correction recommendation.
-         * 
-         * 3. Lazy initialization:
-         *    Before the loop, we will set up the model context pointer:
-         *    llama_model *model = NULL;
-         *    llama_context *ctx = NULL;
-         *    On first AI prompt or on background startup thread, load the model.
-         * ====================================================================
-         */
+        // Intercept AI queries prefixed with '?'
+        if (line[0] == '?') {
+            // Lazy load the model on first query
+            if (!ai_loaded) {
+                const char *model_path = getenv("CSHELL_MODEL");
+                if (model_path == NULL) {
+                    model_path = "model.gguf"; // Default model weights path
+                }
+                
+                printf("[cshell] Loading AI model from '%s'... (this may take a few seconds)\n", model_path);
+                fflush(stdout);
+                
+                if (ai_init(model_path)) {
+                    ai_loaded = true;
+                } else {
+                    fprintf(stderr, "[cshell] Failed to load AI engine. Normal shell execution active.\n");
+                    continue;
+                }
+            }
+            
+            // Run inference with the query prompt (skipping the '?')
+            ai_query(&line[1]);
+            continue;
+        }
 
         // Parse line into arguments (modifies the buffer in-place)
         int parsed_argc = 0;
@@ -115,6 +116,11 @@ int main(int argc, char **argv) {
                 break;
             }
         }
+    }
+
+    // Clean up AI model resources if they were loaded
+    if (ai_loaded) {
+        ai_cleanup();
     }
 
     return EXIT_SUCCESS;

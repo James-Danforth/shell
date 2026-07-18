@@ -77,8 +77,31 @@ To launch the shell:
 
 ---
 
-## Future llama.cpp Integration
+## AI Model Setup & Usage
 
-For details on how the C API linking is planned, check out the [architecture document](docs/architecture.md). Once weights are placed locally (e.g. GGUF models), `cshell` can be extended to support:
-1. Shell command translation from natural language (prefixed with `?`).
-2. Inline auto-completion suggestions.
+`cshell` is fully AI-capable and loads model weights on demand when you perform your first query.
+
+### 1. Download Model Weights
+You can use any GGUF format model. For fast CPU generation, a small instruction-tuned model is recommended:
+- **Recommended Model:** [Qwen-2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) (or similar 0.5B to 1.5B model).
+- Download the GGUF file (e.g., `qwen2.5-0.5b-instruct-q8_0.gguf`).
+
+### 2. Configure Model Path
+By default, `cshell` searches for a file named `model.gguf` in your current working directory.
+- Either **rename** your downloaded GGUF file to `model.gguf` and place it in the directory from which you run `cshell`.
+- Or **define** the environment variable `CSHELL_MODEL` pointing to the absolute path of your GGUF file:
+  - **Windows (PowerShell):** `$env:CSHELL_MODEL="C:\path\to\model.gguf"`
+  - **Linux (Bash):** `export CSHELL_MODEL="/path/to/model.gguf"`
+
+### 3. Query the AI
+Start `cshell` and prefix your prompt with `?` to stream responses directly in the terminal:
+```text
+[C:\Users] cshell> ?How do I find processes listening on port 8080 in Windows?
+
+[AI Assistant]:
+You can open PowerShell or Command Prompt and run:
+netstat -ano | findstr :8080
+
+This will display the PID of the process using that port.
+```
+
