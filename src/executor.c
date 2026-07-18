@@ -12,12 +12,15 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <dirent.h>
 #endif
 
 // Forward declarations of built-ins
 static int cshell_cd(char **argv, int argc);
 static int cshell_exit(char **argv, int argc);
 static int cshell_help(char **argv, int argc);
+static int cshell_ls(char **argv, int argc);
+static int cshell_query(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -29,6 +32,8 @@ static struct builtin builtins[] = {
     {"cd", cshell_cd},
     {"exit", cshell_exit},
     {"help", cshell_help},
+    {"ls", cshell_ls},
+    {"query", cshell_query},
 };
 
 static int num_builtins(void) {
@@ -79,7 +84,7 @@ static int cshell_exit(char **argv, int argc) {
 static int cshell_help(char **argv, int argc) {
     (void)argv;
     (void)argc;
-    printf("\n--- CShell (Skeleton) ---\n");
+    printf("\n--- CShell ---\n");
     printf("Type program names and arguments, then hit enter.\n");
     printf("The following commands are built-in:\n");
     for (int i = 0; i < num_builtins(); i++) {
@@ -88,6 +93,189 @@ static int cshell_help(char **argv, int argc) {
     printf("Use 'exit' to close the shell.\n\n");
     return 0;
 }
+
+static int cshell_ls(char **argv, int argc) {
+    (void)argv;
+    (void)argc;
+#ifdef _WIN32
+    WIN32_FIND_DATAA findData;
+    HANDLE hFind = FindFirstFileA("*", &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        perror("cshell: ls failed");
+        return 1;
+    }
+    do {
+        // Hide hidden files
+        if (findData.cFileName[0] != '.') {
+            if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                printf("%s/\n", findData.cFileName);
+            } else {
+                printf("%s\n", findData.cFileName);
+            }
+        }
+    } while (FindNextFileA(hFind, &findData));
+    FindClose(hFind);
+#else
+    DIR *dir = opendir(".");
+    if (dir == NULL) {
+        perror("cshell: ls failed");
+        return 1;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] != '.') {
+            printf("%s\n", entry->d_name);
+        }
+    }
+    closedir(dir);
+#endif
+    return 0;
+}
+
+
+static int cshell_query(char **argv, int argc) {
+    if (argc < 3) {
+        printf("Usage: query <pattern> <filename>\n");
+        printf("   or: query <column_index> <pattern> <filename>\n");
+        return 1;
+    }
+
+    int col_idx = -1;
+    char *pattern = NULL;
+    char *filename = NULL;
+
+    // Check if the first argument is a column index (digits only)
+    bool is_col = true;
+    for (int i = 0; argv[1][i] != '\0'; i++) {
+        if (argv[1][i] < '0' || argv[1][i] > '9') {
+            is_col = false;
+            break;
+        }
+    }
+
+    if (is_col && argc >= 4) {
+        col_idx = atoi(argv[1]);
+        pattern = argv[2];
+        filename = argv[3];
+    } else {
+        pattern = argv[1];
+        filename = argv[2];
+    }
+
+    FILE *f = fopen(filename, "r");
+    if (f == NULL) {
+        perror("cshell: query open file failed");
+        return 1;
+    }
+
+    char line[1024];
+    int line_num = 0;
+    int matches = 0;
+
+    while (fgets(line, sizeof(line), f) != NULL) {
+        line_num++;
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
+            line[len - 1] = '\0';
+            len--;
+        }
+
+        if (col_idx == -1) {
+            // Case-insensitive substring match (grep-like)
+            char *p = line;
+            bool found = false;
+            int pat_len = (int)strlen(pattern);
+            if (pat_len == 0) {
+                found = true;
+            } else {
+                for (int i = 0; i <= len - pat_len; i++) {
+                    bool match = true;
+                    for (int j = 0; j < pat_len; j++) {
+                        char c1 = line[i + j];
+                        char c2 = pattern[j];
+                        if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
+                        if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
+                        if (c1 != c2) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+
+            if (found) {
+                printf("%d: %s\n", line_num, line);
+                matches++;
+            }
+        } else {
+            // Case-insensitive column match (awk-like)
+            // Duplicate the line to avoid mutating the original
+#ifdef _WIN32
+            char *line_dup = _strdup(line);
+#else
+            char *line_dup = strdup(line);
+#endif
+            if (line_dup == NULL) {
+                fclose(f);
+                return 1;
+            }
+
+            char *token = strtok(line_dup, " \t,");
+            int curr_col = 0;
+            char *col_val = NULL;
+            while (token != NULL) {
+                curr_col++;
+                if (curr_col == col_idx) {
+                    col_val = token;
+                    break;
+                }
+                token = strtok(NULL, " \t,");
+            }
+
+            if (col_val != NULL) {
+                bool found = false;
+                int pat_len = (int)strlen(pattern);
+                int val_len = (int)strlen(col_val);
+                if (pat_len == 0) {
+                    found = true;
+                } else {
+                    for (int i = 0; i <= val_len - pat_len; i++) {
+                        bool match = true;
+                        for (int j = 0; j < pat_len; j++) {
+                            char c1 = col_val[i + j];
+                            char c2 = pattern[j];
+                            if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
+                            if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
+                            if (c1 != c2) {
+                                match = false;
+                                break;
+                            }
+                        }
+                        if (match) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (found) {
+                    printf("%d (col %d): %s\n", line_num, col_idx, line);
+                    matches++;
+                }
+            }
+            free(line_dup);
+        }
+    }
+
+    fclose(f);
+    printf("Total matches: %d\n", matches);
+    return 0;
+}
+
 
 #ifdef _WIN32
 // Helper to construct a single Windows command line string from argv

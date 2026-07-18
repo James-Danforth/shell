@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
                 }
             }
             
-            // Run inference with the query prompt (skipping the '?')
+            // Run inference with the query prompt
             ai_query(&line[1]);
             continue;
         }
