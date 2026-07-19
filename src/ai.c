@@ -184,12 +184,13 @@ static char *capture_cshell_command(const char *cmd) {
     return out_buf;
 }
 
-// Callback to suppress loading logs to keep the shell prompt looking clean
+// Callback to suppress informational loading logs but print warnings and errors
 static void silent_log_callback(enum ggml_log_level level, const char * text, void * user_data) {
-    (void)level;
-    (void)text;
     (void)user_data;
-    // Suppress logs completely
+    if (level >= GGML_LOG_LEVEL_WARN) {
+        fprintf(stderr, "%s", text);
+        fflush(stderr);
+    }
 }
 
 bool ai_init(const char *model_path) {
