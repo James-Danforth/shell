@@ -23,6 +23,7 @@ static int cshell_ls(char **argv, int argc);
 static int cshell_query(char **argv, int argc);
 static int cshell_head(char **argv, int argc);
 static int cshell_cat(char **argv, int argc);
+static int cshell_echo(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -38,6 +39,7 @@ static struct builtin builtins[] = {
     {"query", cshell_query},
     {"head", cshell_head},
     {"cat", cshell_cat},
+    {"echo", cshell_echo},
 };
 
 static int num_builtins(void) {
@@ -315,6 +317,25 @@ static int cshell_cat(char **argv, int argc) {
         printf("%s", line);
     }
     fclose(f);
+    return 0;
+}
+
+static int cshell_echo(char **argv, int argc) {
+    for (int i = 1; i < argc; i++) {
+        char *arg = argv[i];
+        size_t len = strlen(arg);
+        if (len >= 2 && arg[0] == '"' && arg[len - 1] == '"') {
+            for (size_t j = 1; j < len - 1; j++) {
+                putchar(arg[j]);
+            }
+        } else {
+            printf("%s", arg);
+        }
+        if (i < argc - 1) {
+            printf(" ");
+        }
+    }
+    printf("\n");
     return 0;
 }
 

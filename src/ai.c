@@ -219,7 +219,7 @@ bool ai_init(const char *model_path) {
     vocab = llama_model_get_vocab(model);
 
     struct llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = 2048;          // 2048 token context window
+    ctx_params.n_ctx = 8192;          // 8192 token context window to handle large script/code reviews
     ctx_params.n_batch = 512;         // Safe default logical batch size
     ctx_params.n_threads = 4;         // Default CPU threads for inference
     ctx_params.n_threads_batch = 4;   // Default CPU threads for batch evaluation
