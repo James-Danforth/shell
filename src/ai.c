@@ -218,7 +218,7 @@ bool ai_init(const char *model_path) {
 
     struct llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = 2048;          // 2048 token context window
-    ctx_params.n_batch = 2048;         // Match context window size to handle large prompts in a single batch
+    ctx_params.n_batch = 512;         // Safe default logical batch size
     ctx_params.n_threads = 4;         // Default CPU threads for inference
     ctx_params.n_threads_batch = 4;   // Default CPU threads for batch evaluation
 
@@ -523,26 +523,43 @@ void ai_query(const char *prompt) {
         }
         free(formatted_prompt);
 
-        // 3. Clear KV cache and decode prompt
+        // 3. Clear KV cache and decode prompt in chunks of n_batch to avoid assert crashes
         llama_memory_clear(llama_get_memory(ctx), true);
 
-        llama_batch batch = llama_batch_init(n_tokens, 0, 1);
-        for (int32_t i = 0; i < n_tokens; i++) {
-            batch.token[i] = tokens[i];
-            batch.pos[i] = i;
-            batch.n_seq_id[i] = 1;
-            batch.seq_id[i][0] = 0;
-            batch.logits[i] = (i == n_tokens - 1) ? 1 : 0;
-        }
-        batch.n_tokens = n_tokens;
+        int32_t n_batch_sz = 512; // Must match ctx_params.n_batch
+        int32_t decoded = 0;
+        bool decode_failed = false;
 
-        if (llama_decode(ctx, batch) != 0) {
-            fprintf(stderr, "\ncshell: failed to decode prompt\n");
+        while (decoded < n_tokens) {
+            int32_t batch_size = n_tokens - decoded;
+            if (batch_size > n_batch_sz) {
+                batch_size = n_batch_sz;
+            }
+
+            llama_batch batch = llama_batch_init(batch_size, 0, 1);
+            for (int32_t i = 0; i < batch_size; i++) {
+                batch.token[i] = tokens[decoded + i];
+                batch.pos[i] = decoded + i;
+                batch.n_seq_id[i] = 1;
+                batch.seq_id[i][0] = 0;
+                batch.logits[i] = (decoded + i == n_tokens - 1) ? 1 : 0;
+            }
+            batch.n_tokens = batch_size;
+
+            if (llama_decode(ctx, batch) != 0) {
+                fprintf(stderr, "\ncshell: failed to decode prompt chunk\n");
+                llama_batch_free(batch);
+                decode_failed = true;
+                break;
+            }
             llama_batch_free(batch);
-            free(tokens);
-            break;
+            decoded += batch_size;
         }
         free(tokens);
+
+        if (decode_failed) {
+            break;
+        }
 
         // 4. Initialize sampler chain
         struct llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
