@@ -208,6 +208,7 @@ bool ai_init(const char *model_path) {
     // Enable GPU offloading if llama.cpp is compiled with CUDA/Vulkan/Metal.
     // -1 offloads all layers. If compiled without GPU backends, it runs purely on CPU.
     model_params.n_gpu_layers = -1;
+    model_params.use_mmap = false; // Disable memory mapping to avoid access violation crashes during file read on Windows
 
     model = llama_model_load_from_file(model_path, model_params);
     if (model == NULL) {
