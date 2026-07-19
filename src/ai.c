@@ -568,6 +568,9 @@ void ai_query(const char *prompt) {
         llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
+        // Initialize batch for token generation (size 1 token, 0 embd, 1 sequence max)
+        llama_batch batch = llama_batch_init(1, 0, 1);
+
         // Print assistant header
         printf("\n[AI Assistant]:\n");
         fflush(stdout);
