@@ -10,8 +10,13 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include <io.h>
 #define getcwd _getcwd
 #define PATH_MAX MAX_PATH
+#define dup _dup
+#define dup2 _dup2
+#define fileno _fileno
+#define close _close
 #else
 #include <unistd.h>
 #include <limits.h>
@@ -108,49 +113,75 @@ static bool is_write_command(const char *cmd) {
     return false;
 }
 
-static char *capture_command_output(const char *cmd) {
-    size_t output_size = 4096;
-    char *output = malloc(output_size);
-    if (output == NULL) return NULL;
-    output[0] = '\0';
+static char *capture_cshell_command(const char *cmd) {
+    // Save current stdout descriptor
+    int stdout_fd = dup(1);
+    if (stdout_fd < 0) return NULL;
 
-#ifdef _WIN32
-    FILE *p = _popen(cmd, "r");
-#else
-    FILE *p = popen(cmd, "r");
-#endif
-
-    if (p == NULL) {
-        snprintf(output, output_size, "Error: Failed to execute command.\n");
-        return output;
+    // Open a temporary file to capture CShell stdout
+    FILE *temp_f = fopen("cshell_temp_out.txt", "w");
+    if (temp_f == NULL) {
+        close(stdout_fd);
+        return NULL;
     }
+
+    // Redirect stdout to the temp file
+    dup2(fileno(temp_f), 1);
+    fclose(temp_f); // The underlying file descriptor remains active under fd 1
+
+    // Parse and execute command inside CShell natively!
+    int cmd_argc = 0;
+    char *cmd_copy = strdup(cmd);
+    char **cmd_argv = parse_input(cmd_copy, &cmd_argc);
+    if (cmd_argv != NULL) {
+        execute_command(cmd_argv, cmd_argc);
+        free_parsed_input(cmd_argv, cmd_argc);
+    }
+    free(cmd_copy);
+
+    // Flush CShell's output buffer and restore original stdout descriptor
+    fflush(stdout);
+    dup2(stdout_fd, 1);
+    close(stdout_fd);
+
+    // Read the temp file contents back into a string
+    FILE *read_f = fopen("cshell_temp_out.txt", "r");
+    if (read_f == NULL) {
+        return NULL;
+    }
+
+    size_t buf_size = 4096;
+    char *out_buf = malloc(buf_size);
+    if (out_buf == NULL) {
+        fclose(read_f);
+        return NULL;
+    }
+    out_buf[0] = '\0';
 
     char line[256];
     size_t current_len = 0;
-    while (fgets(line, sizeof(line), p) != NULL) {
+    while (fgets(line, sizeof(line), read_f) != NULL) {
         size_t line_len = strlen(line);
-        if (current_len + line_len < output_size - 1) {
-            strcat(output, line);
+        if (current_len + line_len < buf_size - 1) {
+            strcat(out_buf, line);
             current_len += line_len;
         } else {
-            output_size *= 2;
-            char *new_out = realloc(output, output_size);
-            if (new_out == NULL) {
+            buf_size *= 2;
+            char *new_buf = realloc(out_buf, buf_size);
+            if (new_buf == NULL) {
                 break;
             }
-            output = new_out;
-            strcat(output, line);
+            out_buf = new_buf;
+            strcat(out_buf, line);
             current_len += line_len;
         }
     }
+    fclose(read_f);
 
-#ifdef _WIN32
-    _pclose(p);
-#else
-    pclose(p);
-#endif
+    // Remove the temp file from the disk
+    remove("cshell_temp_out.txt");
 
-    return output;
+    return out_buf;
 }
 
 // Callback to suppress loading logs to keep the shell prompt looking clean
@@ -615,7 +646,7 @@ void ai_query(const char *prompt) {
                 if (run_cmd) {
                     printf("Executing command...\n");
                     fflush(stdout);
-                    char *cmd_out = capture_command_output(cmd);
+                    char *cmd_out = capture_cshell_command(cmd);
                     if (cmd_out != NULL) {
                         printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
                         fflush(stdout);

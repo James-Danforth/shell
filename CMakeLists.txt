@@ -73,8 +73,9 @@ set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Build llama.cpp examples" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Build llama.cpp tests" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Build llama.cpp server" FORCE)
 
-# Force llama.cpp to build as a static library so cshell.exe is a single self-contained binary
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries" FORCE)
+# Force llama.cpp and ggml to build as static libraries so cshell.exe is a single self-contained binary
+set(BUILD_SHARED_LIBS OFF)
+set(GGML_SHARED_LIB OFF)
 
 add_subdirectory(llama.cpp EXCLUDE_FROM_ALL)
 target_link_libraries(cshell PRIVATE llama)
