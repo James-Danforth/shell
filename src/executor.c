@@ -22,6 +22,7 @@ static int cshell_help(char **argv, int argc);
 static int cshell_ls(char **argv, int argc);
 static int cshell_query(char **argv, int argc);
 static int cshell_head(char **argv, int argc);
+static int cshell_cat(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -36,6 +37,7 @@ static struct builtin builtins[] = {
     {"ls", cshell_ls},
     {"query", cshell_query},
     {"head", cshell_head},
+    {"cat", cshell_cat},
 };
 
 static int num_builtins(void) {
@@ -293,6 +295,24 @@ static int cshell_head(char **argv, int argc) {
     while (fgets(line, sizeof(line), f) != NULL && count < 10) {
         printf("%s", line);
         count++;
+    }
+    fclose(f);
+    return 0;
+}
+
+static int cshell_cat(char **argv, int argc) {
+    if (argc < 2) {
+        printf("Usage: cat <filename>\n");
+        return 1;
+    }
+    FILE *f = fopen(argv[1], "r");
+    if (f == NULL) {
+        perror("cshell: cat failed to open file");
+        return 1;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), f) != NULL) {
+        printf("%s", line);
     }
     fclose(f);
     return 0;
