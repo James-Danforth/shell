@@ -43,33 +43,50 @@ static void print_prompt(void) {
 }
 
 int main(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
-    
+    FILE *input = stdin;
+    bool interactive = true;
+
+    if (argc > 1) {
+        // Run in script mode
+        input = fopen(argv[1], "r");
+        if (input == NULL) {
+            fprintf(stderr, "cshell: cannot open script file '%s': ", argv[1]);
+            perror("");
+            return EXIT_FAILURE;
+        }
+        interactive = false;
+    }
+
     char line[MAX_LINE];
     bool ai_loaded = false;
+    int last_status = EXIT_SUCCESS;
 
-    printf("==========================================\n");
-    printf(" Welcome to CShell (AI-Capable Version)  \n");
-    printf(" Portability: Windows & Linux             \n");
-    printf(" Prefix queries with '?' to ask AI.       \n");
-    printf(" Type 'help' to see built-in commands.    \n");
-    printf("==========================================\n\n");
+    if (interactive) {
+        printf("==========================================\n");
+        printf(" Welcome to CShell (AI-Capable Version)  \n");
+        printf(" Portability: Windows & Linux             \n");
+        printf(" Prefix queries with '?' to ask AI.       \n");
+        printf(" Type 'help' to see built-in commands.    \n");
+        printf("==========================================\n\n");
+    }
 
     // REPL Loop (Read-Eval-Print Loop)
     while (1) {
-        print_prompt();
+        if (interactive) {
+            print_prompt();
+        }
 
         // Read line of input
-        if (fgets(line, sizeof(line), stdin) == NULL) {
-            // End of File (Ctrl+D on Linux, Ctrl+Z on Windows)
-            printf("\nExiting cshell...\n");
+        if (fgets(line, sizeof(line), input) == NULL) {
+            if (interactive) {
+                printf("\nExiting cshell...\n");
+            }
             break;
         }
 
         strip_newline(line);
 
-        // Skip empty lines or comment lines
+        // Skip empty lines or comment lines (including shebang '#!')
         if (strlen(line) == 0 || line[0] == '#') {
             continue;
         }
@@ -83,8 +100,10 @@ int main(int argc, char **argv) {
                     model_path = "model.gguf"; // Default model weights path
                 }
                 
-                printf("[cshell] Loading AI model from '%s'... (this may take a few seconds)\n", model_path);
-                fflush(stdout);
+                if (interactive) {
+                    printf("[cshell] Loading AI model from '%s'... (this may take a few seconds)\n", model_path);
+                    fflush(stdout);
+                }
                 
                 if (ai_init(model_path)) {
                     ai_loaded = true;
@@ -106,16 +125,24 @@ int main(int argc, char **argv) {
         if (parsed_argv != NULL) {
             // Execute the command
             int status = execute_command(parsed_argv, parsed_argc);
+            last_status = status;
             
             // Free the container array (underlying strings reside in 'line' buffer)
             free_parsed_input(parsed_argv, parsed_argc);
 
             // Special exit code returned by built-in 'exit'
             if (status == -999) {
-                printf("Exiting cshell...\n");
+                if (interactive) {
+                    printf("Exiting cshell...\n");
+                }
+                last_status = EXIT_SUCCESS;
                 break;
             }
         }
+    }
+
+    if (!interactive) {
+        fclose(input);
     }
 
     // Clean up AI model resources if they were loaded
@@ -123,5 +150,5 @@ int main(int argc, char **argv) {
         ai_cleanup();
     }
 
-    return EXIT_SUCCESS;
+    return last_status;
 }
