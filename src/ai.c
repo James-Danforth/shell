@@ -449,11 +449,27 @@ void ai_query(const char *prompt) {
     // ReAct Agent Loop
     bool continue_agent_loop = true;
     int loop_iterations = 0;
+    char executed_cmds[5][256];
+    int executed_cmds_count = 0;
 
     while (continue_agent_loop && loop_iterations < 5) {
         loop_iterations++;
         
         prune_history_if_needed();
+
+        if (loop_iterations > 1) {
+            char *subsequent_sys_prompt = malloc(4096);
+            if (subsequent_sys_prompt != NULL) {
+                snprintf(subsequent_sys_prompt, 4096,
+                         "You are a CShell AI assistant. Current directory: %s. "
+                         "Use the command observations in the chat history to answer the user's request. "
+                         "If a command failed (e.g., command not found), try a different command. "
+                         "Do NOT repeat the exact same command. If you have the information you need, answer the user directly.",
+                         cwd);
+                free((void*)history[0].content);
+                history[0].content = subsequent_sys_prompt;
+            }
+        }
 
         // 1. Format prompt using chat template
         const char * tmpl = llama_model_chat_template(model, NULL);
@@ -621,51 +637,87 @@ void ai_query(const char *prompt) {
             }
 
             if (strlen(cmd) > 0) {
-                bool write_op = is_write_command(cmd);
-                bool run_cmd = false;
-
-                if (write_op) {
-                    printf("[AI requested write command]: %s\n", cmd);
-                    printf("Run this write command? (y/n) [y]: ");
-                    fflush(stdout);
-
-                    int choice_char = getchar();
-                    if (choice_char != '\n' && choice_char != EOF) {
-                        int ch;
-                        while ((ch = getchar()) != '\n' && ch != EOF);
+                // Programmatically check for infinite loops by checking command history
+                bool already_run = false;
+                for (int i = 0; i < executed_cmds_count; i++) {
+                    if (strcmp(executed_cmds[i], cmd) == 0) {
+                        already_run = true;
+                        break;
                     }
-                    if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
-                        run_cmd = true;
-                    }
-                } else {
-                    // Read-only operations are run automatically for smooth integration
-                    printf("[AI automatically running read command]: %s\n", cmd);
-                    fflush(stdout);
-                    run_cmd = true;
                 }
 
-                if (run_cmd) {
-                    printf("Executing command...\n");
-                    fflush(stdout);
-                    char *cmd_out = capture_cshell_command(cmd);
+                char *cmd_out = NULL;
+                bool run_cmd = false;
+
+                if (already_run) {
+                    size_t msg_len = strlen(cmd) + 256;
+                    cmd_out = malloc(msg_len);
                     if (cmd_out != NULL) {
-                        printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
-                        fflush(stdout);
-
-                        char observation[4096];
-                        snprintf(observation, sizeof(observation), "Observation from command '%s':\n%s", cmd, cmd_out);
-
-                        add_history_message("assistant", response);
-                        add_history_message("user", observation);
-                        free(cmd_out);
-                    } else {
-                        add_history_message("assistant", response);
-                        add_history_message("user", "Observation: Command returned no output.");
+                        snprintf(cmd_out, msg_len,
+                                 "Observation: The command '%s' has already been executed/attempted. "
+                                 "Do not run it again. If it failed, try a different utility. "
+                                 "If it succeeded, use the previous output to answer the user directly.", cmd);
                     }
                 } else {
-                    printf("Command execution cancelled.\n\n");
+                    // Save to executed command history
+                    if (executed_cmds_count < 5) {
+                        strncpy(executed_cmds[executed_cmds_count], cmd, 255);
+                        executed_cmds[executed_cmds_count][255] = '\0';
+                        executed_cmds_count++;
+                    }
+
+                    bool write_op = is_write_command(cmd);
+                    if (write_op) {
+                        printf("[AI requested write command]: %s\n", cmd);
+                        printf("Run this write command? (y/n) [y]: ");
+                        fflush(stdout);
+
+                        int choice_char = getchar();
+                        if (choice_char != '\n' && choice_char != EOF) {
+                            int ch;
+                            while ((ch = getchar()) != '\n' && ch != EOF);
+                        }
+                        if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                            run_cmd = true;
+                        }
+                    } else {
+                        // Read-only operations are run automatically
+                        printf("[AI automatically running read command]: %s\n", cmd);
+                        fflush(stdout);
+                        run_cmd = true;
+                    }
+
+                    if (run_cmd) {
+                        printf("Executing command...\n");
+                        fflush(stdout);
+                        cmd_out = capture_cshell_command(cmd);
+                    }
+                }
+
+                if (cmd_out != NULL) {
+                    if (!already_run && run_cmd) {
+                        printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
+                        fflush(stdout);
+                    }
+
+                    char observation[4096];
+                    snprintf(observation, sizeof(observation), "Observation from command '%s':\n%s", cmd, cmd_out);
+
                     add_history_message("assistant", response);
-                    add_history_message("user", "Observation: Command cancelled by user.");
+                    add_history_message("user", observation);
+                    free(cmd_out);
+                } else {
+                    if (already_run) {
+                        add_history_message("assistant", response);
+                        add_history_message("user", "Observation: Command already run.");
+                    } else if (run_cmd) {
+                        add_history_message("assistant", response);
+                        add_history_message("user", "Observation: Command returned no output.");
+                    } else {
+                        printf("Command execution cancelled.\n\n");
+                        add_history_message("assistant", response);
+                        add_history_message("user", "Observation: Command cancelled by user.");
+                    }
                 }
             } else {
                 continue_agent_loop = false;
