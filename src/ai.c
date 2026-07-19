@@ -595,6 +595,11 @@ void ai_query(const char *prompt) {
                     printf("%s", buf);
                     fflush(stdout);
                 }
+
+                // If it is a command and a newline is detected, break to prevent the model from generating multiple lines or repeating commands
+                if (is_command && (strchr(buf, '\n') != NULL || strchr(buf, '\r') != NULL)) {
+                    break;
+                }
             }
 
             batch.token[0] = new_token;
