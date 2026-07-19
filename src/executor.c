@@ -21,6 +21,7 @@ static int cshell_exit(char **argv, int argc);
 static int cshell_help(char **argv, int argc);
 static int cshell_ls(char **argv, int argc);
 static int cshell_query(char **argv, int argc);
+static int cshell_head(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -34,6 +35,7 @@ static struct builtin builtins[] = {
     {"help", cshell_help},
     {"ls", cshell_ls},
     {"query", cshell_query},
+    {"head", cshell_head},
 };
 
 static int num_builtins(void) {
@@ -275,6 +277,27 @@ static int cshell_query(char **argv, int argc) {
     printf("Total matches: %d\n", matches);
     return 0;
 }
+
+static int cshell_head(char **argv, int argc) {
+    if (argc < 2) {
+        printf("Usage: head <filename>\n");
+        return 1;
+    }
+    FILE *f = fopen(argv[1], "r");
+    if (f == NULL) {
+        perror("cshell: head failed to open file");
+        return 1;
+    }
+    char line[512];
+    int count = 0;
+    while (fgets(line, sizeof(line), f) != NULL && count < 10) {
+        printf("%s", line);
+        count++;
+    }
+    fclose(f);
+    return 0;
+}
+
 
 
 #ifdef _WIN32

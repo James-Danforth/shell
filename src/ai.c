@@ -218,7 +218,7 @@ bool ai_init(const char *model_path) {
 
     struct llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = 2048;          // 2048 token context window
-    ctx_params.n_batch = 512;         // Default logical batch size
+    ctx_params.n_batch = 2048;         // Match context window size to handle large prompts in a single batch
     ctx_params.n_threads = 4;         // Default CPU threads for inference
     ctx_params.n_threads_batch = 4;   // Default CPU threads for batch evaluation
 
@@ -422,7 +422,8 @@ void ai_query(const char *prompt) {
              "Current directory: %s. "
              "If the user's request requires running a command (like listing files, creating files, clearing screen, changing directory, etc.), "
              "reply ONLY with 'COMMAND: <exact_command>' (with no quotes, markdown formatting, or explanations). "
-             "Otherwise, reply normally.",
+             "CRITICAL: If you have already executed a command and have received the observation containing its output, "
+             "do NOT output the command again. Instead, use the information in the observation to answer the user directly.",
 #ifdef _WIN32
              "Windows",
 #else
