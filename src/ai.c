@@ -590,6 +590,8 @@ void ai_query(const char *prompt) {
                     new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
                 }
             }
+        }
+
         } else if (new_len > buf_size) {
             buf_size = new_len + 1;
             char * new_prompt = realloc(formatted_prompt, buf_size);
@@ -602,6 +604,15 @@ void ai_query(const char *prompt) {
             new_len = llama_chat_apply_template(tmpl, history, history_count, true, formatted_prompt, buf_size);
             if (new_len < 0) {
                 new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
+            }
+        }
+
+        // DEBUG: Write the exact prompt to debug_prompt.txt
+        {
+            FILE *debug_f = fopen("debug_prompt.txt", "w");
+            if (debug_f != NULL) {
+                fprintf(debug_f, "%s", formatted_prompt);
+                fclose(debug_f);
             }
         }
 
