@@ -125,6 +125,9 @@ static char *capture_cshell_command(const char *cmd) {
         return NULL;
     }
 
+    // Flush current stdout buffer before redirecting
+    fflush(stdout);
+
     // Redirect stdout to the temp file
     dup2(fileno(temp_f), 1);
     fclose(temp_f); // The underlying file descriptor remains active under fd 1
@@ -462,6 +465,8 @@ void ai_query(const char *prompt) {
              "Current directory: %s. "
              "If the user's request requires running a command (like listing files, creating files, clearing screen, changing directory, etc.), "
              "reply ONLY with 'COMMAND: <exact_command>' (with no quotes, markdown formatting, or explanations). "
+             "If the request does NOT require running any command, or if you already have all the information needed to answer the user's request, "
+             "do NOT output 'COMMAND: ...'. Instead, write your final response directly to the user (without any COMMAND prefix). "
              "CRITICAL: If you have already executed a command and have received the observation containing its output, "
              "do NOT output the command again. Instead, use the information in the observation to answer the user directly.",
 #ifdef _WIN32
@@ -776,6 +781,16 @@ void ai_query(const char *prompt) {
                     }
                 }
 
+                // Add the assistant response first
+                add_history_message("assistant", response);
+
+                // Compute prev_len now, representing what has been evaluated so far (up to the assistant response)
+                prev_len = llama_chat_apply_template(tmpl, history, history_count, false, NULL, 0);
+                if (prev_len < 0) {
+                    prev_len = apply_chatml_template_fallback(history, history_count, false, NULL, 0);
+                }
+
+                // Now add the observation to the history. It will be decoded on the next loop iteration.
                 if (cmd_out != NULL) {
                     if (!already_run && run_cmd) {
                         printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
@@ -785,26 +800,17 @@ void ai_query(const char *prompt) {
                     char observation[4096];
                     snprintf(observation, sizeof(observation), "Observation from command '%s':\n%s", cmd, cmd_out);
 
-                    add_history_message("assistant", response);
                     add_history_message("user", observation);
                     free(cmd_out);
                 } else {
                     if (already_run) {
-                        add_history_message("assistant", response);
                         add_history_message("user", "Observation: Command already run.");
                     } else if (run_cmd) {
-                        add_history_message("assistant", response);
                         add_history_message("user", "Observation: Command returned no output.");
                     } else {
                         printf("Command execution cancelled.\n\n");
-                        add_history_message("assistant", response);
                         add_history_message("user", "Observation: Command cancelled by user.");
                     }
-                }
-
-                prev_len = llama_chat_apply_template(tmpl, history, history_count, false, NULL, 0);
-                if (prev_len < 0) {
-                    prev_len = apply_chatml_template_fallback(history, history_count, false, NULL, 0);
                 }
             } else {
                 continue_agent_loop = false;
