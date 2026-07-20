@@ -16,14 +16,14 @@
 #endif
 
 // Forward declarations of built-ins
-static int cshell_cd(char **argv, int argc);
-static int cshell_exit(char **argv, int argc);
-static int cshell_help(char **argv, int argc);
-static int cshell_ls(char **argv, int argc);
-static int cshell_query(char **argv, int argc);
-static int cshell_head(char **argv, int argc);
-static int cshell_cat(char **argv, int argc);
-static int cshell_echo(char **argv, int argc);
+static int ishell_cd(char **argv, int argc);
+static int ishell_exit(char **argv, int argc);
+static int ishell_help(char **argv, int argc);
+static int ishell_ls(char **argv, int argc);
+static int ishell_query(char **argv, int argc);
+static int ishell_head(char **argv, int argc);
+static int ishell_cat(char **argv, int argc);
+static int ishell_echo(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -32,14 +32,14 @@ struct builtin {
 };
 
 static struct builtin builtins[] = {
-    {"cd", cshell_cd},
-    {"exit", cshell_exit},
-    {"help", cshell_help},
-    {"ls", cshell_ls},
-    {"query", cshell_query},
-    {"head", cshell_head},
-    {"cat", cshell_cat},
-    {"echo", cshell_echo},
+    {"cd", ishell_cd},
+    {"exit", ishell_exit},
+    {"help", ishell_help},
+    {"ls", ishell_ls},
+    {"query", ishell_query},
+    {"head", ishell_head},
+    {"cat", ishell_cat},
+    {"echo", ishell_echo},
 };
 
 static int num_builtins(void) {
@@ -47,7 +47,7 @@ static int num_builtins(void) {
 }
 
 // Built-in command implementations
-static int cshell_cd(char **argv, int argc) {
+static int ishell_cd(char **argv, int argc) {
     if (argc < 2) {
         // Change to user home directory
         const char *home = NULL;
@@ -60,7 +60,7 @@ static int cshell_cd(char **argv, int argc) {
         home = getenv("HOME");
 #endif
         if (home == NULL) {
-            fprintf(stderr, "cshell: cd: home directory not found\n");
+            fprintf(stderr, "ishell: cd: home directory not found\n");
             return 1;
         }
         argv[1] = (char *)home;
@@ -68,29 +68,29 @@ static int cshell_cd(char **argv, int argc) {
 
 #ifdef _WIN32
     if (!SetCurrentDirectoryA(argv[1])) {
-        fprintf(stderr, "cshell: cd: %s: Directory not found or access denied\n", argv[1]);
+        fprintf(stderr, "ishell: cd: %s: Directory not found or access denied\n", argv[1]);
         return 1;
     }
 #else
     if (chdir(argv[1]) != 0) {
-        perror("cshell: cd");
+        perror("ishell: cd");
         return 1;
     }
 #endif
     return 0;
 }
 
-static int cshell_exit(char **argv, int argc) {
+static int ishell_exit(char **argv, int argc) {
     (void)argv;
     (void)argc;
     // Return a special code to tell the main loop to exit
     return -999;
 }
 
-static int cshell_help(char **argv, int argc) {
+static int ishell_help(char **argv, int argc) {
     (void)argv;
     (void)argc;
-    printf("\n--- CShell ---\n");
+    printf("\n--- IShell ---\n");
     printf("Type program names and arguments, then hit enter.\n");
     printf("The following commands are built-in:\n");
     for (int i = 0; i < num_builtins(); i++) {
@@ -100,14 +100,14 @@ static int cshell_help(char **argv, int argc) {
     return 0;
 }
 
-static int cshell_ls(char **argv, int argc) {
+static int ishell_ls(char **argv, int argc) {
     (void)argv;
     (void)argc;
 #ifdef _WIN32
     WIN32_FIND_DATAA findData;
     HANDLE hFind = FindFirstFileA("*", &findData);
     if (hFind == INVALID_HANDLE_VALUE) {
-        perror("cshell: ls failed");
+        perror("ishell: ls failed");
         return 1;
     }
     do {
@@ -124,7 +124,7 @@ static int cshell_ls(char **argv, int argc) {
 #else
     DIR *dir = opendir(".");
     if (dir == NULL) {
-        perror("cshell: ls failed");
+        perror("ishell: ls failed");
         return 1;
     }
     struct dirent *entry;
@@ -139,25 +139,24 @@ static int cshell_ls(char **argv, int argc) {
 }
 
 
-static int cshell_query(char **argv, int argc) {
+static int ishell_query(char **argv, int argc) {
     if (argc < 3) {
         printf("Usage: query <pattern> <filename>\n");
         printf("   or: query <column_index> <pattern> <filename>\n");
         return 1;
     }
 
-    int col_idx = -1;
-    char *pattern = NULL;
-    char *filename = NULL;
-
-    // Check if the first argument is a column index (digits only)
     bool is_col = true;
-    for (int i = 0; argv[1][i] != '\0'; i++) {
+    for (size_t i = 0; i < strlen(argv[1]); i++) {
         if (argv[1][i] < '0' || argv[1][i] > '9') {
             is_col = false;
             break;
         }
     }
+
+    int col_idx = -1;
+    const char *pattern = NULL;
+    const char *filename = NULL;
 
     if (is_col && argc >= 4) {
         col_idx = atoi(argv[1]);
@@ -170,7 +169,7 @@ static int cshell_query(char **argv, int argc) {
 
     FILE *f = fopen(filename, "r");
     if (f == NULL) {
-        perror("cshell: query open file failed");
+        perror("ishell: query open file failed");
         return 1;
     }
 
@@ -282,14 +281,14 @@ static int cshell_query(char **argv, int argc) {
     return 0;
 }
 
-static int cshell_head(char **argv, int argc) {
+static int ishell_head(char **argv, int argc) {
     if (argc < 2) {
         printf("Usage: head <filename>\n");
         return 1;
     }
     FILE *f = fopen(argv[1], "r");
     if (f == NULL) {
-        perror("cshell: head failed to open file");
+        perror("ishell: head failed to open file");
         return 1;
     }
     char line[512];
@@ -302,14 +301,14 @@ static int cshell_head(char **argv, int argc) {
     return 0;
 }
 
-static int cshell_cat(char **argv, int argc) {
+static int ishell_cat(char **argv, int argc) {
     if (argc < 2) {
         printf("Usage: cat <filename>\n");
         return 1;
     }
     FILE *f = fopen(argv[1], "r");
     if (f == NULL) {
-        perror("cshell: cat failed to open file");
+        perror("ishell: cat failed to open file");
         return 1;
     }
     char line[512];
@@ -320,7 +319,7 @@ static int cshell_cat(char **argv, int argc) {
     return 0;
 }
 
-static int cshell_echo(char **argv, int argc) {
+static int ishell_echo(char **argv, int argc) {
     for (int i = 1; i < argc; i++) {
         char *arg = argv[i];
         size_t len = strlen(arg);
@@ -392,7 +391,7 @@ int execute_command(char **argv, int argc) {
 #ifdef _WIN32
     char *cmdline = build_windows_cmdline(argv, argc);
     if (cmdline == NULL) {
-        fprintf(stderr, "cshell: memory allocation failed for command string\n");
+        fprintf(stderr, "ishell: memory allocation failed for command string\n");
         return 1;
     }
 
@@ -421,9 +420,9 @@ int execute_command(char **argv, int argc) {
     } else {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND) {
-            fprintf(stderr, "cshell: command not found: %s\n", argv[0]);
+            fprintf(stderr, "ishell: command not found: %s\n", argv[0]);
         } else {
-            fprintf(stderr, "cshell: failed to execute process (Error %lu)\n", err);
+            fprintf(stderr, "ishell: failed to execute process (Error %lu)\n", err);
         }
         result = 1;
     }
@@ -436,12 +435,12 @@ int execute_command(char **argv, int argc) {
     if (pid == 0) {
         // Child process
         if (execvp(argv[0], argv) == -1) {
-            fprintf(stderr, "cshell: command not found or execution failed: %s\n", argv[0]);
+            fprintf(stderr, "ishell: command not found or execution failed: %s\n", argv[0]);
         }
         exit(EXIT_FAILURE);
     } else if (pid < 0) {
         // fork error
-        perror("cshell fork failed");
+        perror("ishell fork failed");
         return 1;
     } else {
         // Parent process

@@ -96,7 +96,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
     char * fallback = malloc(8192);
     if (fallback != NULL) {
         snprintf(fallback, 8192,
-                 "You are a helpful CShell AI assistant. You are running on %s. "
+                 "You are a helpful IShell AI assistant. You are running on %s. "
                  "Current directory: %s.\n\n"
                  "You have access to the following built-in shell commands:\n"
                  "- cd [dir]: change current working directory\n"
@@ -106,7 +106,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
                  "- query [pattern] [file]: search for a pattern in a file (grep-like)\n"
                  "- echo [text]: print text\n"
                  "- help: print help menu\n"
-                 "- exit: exit cshell\n"
+                 "- exit: exit ishell\n"
                  "You can also run any standard OS executables/commands available on the system PATH.\n\n"
                  "Formatting Rules:\n"
                  "- To run a command, reply EXACTLY in the format: COMMAND: <exact_command> (with no quotes, explanations, or formatting).\n"
@@ -214,11 +214,11 @@ static bool is_write_command(const char *cmd) {
     return false;
 }
 
-static char *capture_cshell_command(const char *cmd) {
+static char *capture_ishell_command(const char *cmd) {
     int stdout_fd = dup(1);
     if (stdout_fd < 0) return NULL;
 
-    FILE *temp_f = fopen("cshell_temp_out.txt", "w");
+    FILE *temp_f = fopen("ishell_temp_out.txt", "w");
     if (temp_f == NULL) {
         close(stdout_fd);
         return NULL;
@@ -241,7 +241,7 @@ static char *capture_cshell_command(const char *cmd) {
     dup2(stdout_fd, 1);
     close(stdout_fd);
 
-    FILE *read_f = fopen("cshell_temp_out.txt", "r");
+    FILE *read_f = fopen("ishell_temp_out.txt", "r");
     if (read_f == NULL) {
         return NULL;
     }
@@ -273,7 +273,7 @@ static char *capture_cshell_command(const char *cmd) {
         }
     }
     fclose(read_f);
-    remove("cshell_temp_out.txt");
+    remove("ishell_temp_out.txt");
 
     return out_buf;
 }
@@ -573,7 +573,7 @@ bool ai_init(const char *model_path) {
     (void)model_path;
     char * key = get_api_key();
     if (key == NULL) {
-        fprintf(stderr, "\n[cshell] Error: Gemini API key is not configured.\n"
+        fprintf(stderr, "\n[ishell] Error: Gemini API key is not configured.\n"
                         "Please get a free API key from https://aistudio.google.com/ and set it:\n"
                         "  Option 1: Add a '.env' file in the directory containing GOOGLE_API=your_key\n"
                         "  Option 2: set GEMINI_API_KEY=your_key\n\n");
@@ -687,7 +687,7 @@ static char * extract_json_text(const char * json_str) {
 
 void ai_query(const char *prompt) {
     if (strlen(gemini_api_key) == 0) {
-        fprintf(stderr, "\ncshell: Gemini API key is not initialized\n");
+        fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
         return;
     }
 
@@ -705,7 +705,7 @@ void ai_query(const char *prompt) {
 
     char * sys_prompt = load_system_prompt(os_name, cwd);
     if (sys_prompt == NULL) {
-        fprintf(stderr, "\ncshell: out of memory allocating system prompt\n");
+        fprintf(stderr, "\nishell: out of memory allocating system prompt\n");
         return;
     }
 
@@ -747,7 +747,7 @@ void ai_query(const char *prompt) {
 
         FILE *f = fopen("temp_payload.json", "w");
         if (f == NULL) {
-            fprintf(stderr, "\ncshell: failed to create payload file\n");
+            fprintf(stderr, "\nishell: failed to create payload file\n");
             break;
         }
         fprintf(f, "{\n");
@@ -816,14 +816,14 @@ void ai_query(const char *prompt) {
         remove("temp_payload.json");
 
         if (curl_status != 0) {
-            fprintf(stderr, "\ncshell: curl command failed or was not found. Please ensure curl is on your PATH.\n");
+            fprintf(stderr, "\nishell: curl command failed or was not found. Please ensure curl is on your PATH.\n");
             remove("temp_response.json");
             break;
         }
 
         FILE *rf = fopen("temp_response.json", "r");
         if (rf == NULL) {
-            fprintf(stderr, "\ncshell: failed to read API response\n");
+            fprintf(stderr, "\nishell: failed to read API response\n");
             break;
         }
         fseek(rf, 0, SEEK_END);
@@ -838,7 +838,7 @@ void ai_query(const char *prompt) {
         remove("temp_response.json");
 
         if (json_res == NULL) {
-            fprintf(stderr, "\ncshell: out of memory reading response\n");
+            fprintf(stderr, "\nishell: out of memory reading response\n");
             break;
         }
 
@@ -861,10 +861,10 @@ void ai_query(const char *prompt) {
                     err_msg[idx] = '\0';
                     fprintf(stderr, "\n[Gemini API Error]: %s\n", err_msg);
                 } else {
-                    fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+                    fprintf(stderr, "\nishell: failed to parse response JSON. Check your API key and connection.\n");
                 }
             } else {
-                fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+                fprintf(stderr, "\nishell: failed to parse response JSON. Check your API key and connection.\n");
             }
             free(json_res);
             break;
@@ -969,7 +969,7 @@ void ai_query(const char *prompt) {
                     if (run_cmd) {
                         printf("Executing command...\n");
                         fflush(stdout);
-                        cmd_out = capture_cshell_command(cmd);
+                        cmd_out = capture_ishell_command(cmd);
                     }
                 }
 

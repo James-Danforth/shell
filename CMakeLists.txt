@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(cshell C CXX)
+project(ishell C CXX)
 
 # Set standard C compilation flags
 set(CMAKE_C_STANDARD 11)
@@ -20,11 +20,11 @@ set(HEADERS
     src/ai.h
 )
 
-# Define executable
-add_executable(cshell ${SOURCES} ${HEADERS})
+# Define executable as ish
+add_executable(ish ${SOURCES} ${HEADERS})
 
 # Include directory
-target_include_directories(cshell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(ish PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # Enable compiler optimizations for Release builds
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -34,7 +34,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     include(CheckIPOSupported)
     check_ipo_supported(RESULT ipo_supported OUTPUT error)
     if(ipo_supported)
-        set_target_properties(cshell PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+        set_target_properties(ish PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
         message(STATUS "Link-Time Optimization (LTO) enabled.")
     else()
         message(STATUS "Link-Time Optimization (LTO) not supported: ${error}")
@@ -46,24 +46,21 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
         # /Gy: Enable function-level linking
         # /Gw: Optimize global data
         # /GL: Whole program optimization (LTO)
-        target_compile_options(cshell PRIVATE /O2 /Gy /Gw /GL)
-        target_link_options(cshell PRIVATE /OPT:REF /OPT:ICF /LTCG)
+        target_compile_options(ish PRIVATE /O2 /Gy /Gw /GL)
+        target_link_options(ish PRIVATE /OPT:REF /OPT:ICF /LTCG)
     else()
         # GCC/Clang Speed and Size Optimizations
         # -O3: Aggressive optimizations for speed
         # -fomit-frame-pointer: Free up a register for speed
         # -ffunction-sections -fdata-sections: Put functions/data in their own sections to allow stripping unused code
         # -flto: Link-time optimization
-        target_compile_options(cshell PRIVATE -O3 -fomit-frame-pointer -ffunction-sections -fdata-sections)
+        target_compile_options(ish PRIVATE -O3 -fomit-frame-pointer -ffunction-sections -fdata-sections)
         
         # Linker options
         if(APPLE)
-            target_link_options(cshell PRIVATE -Wl,-dead_strip)
+            target_link_options(ish PRIVATE -Wl,-dead_strip)
         else()
-            target_link_options(cshell PRIVATE -Wl,--gc-sections)
+            target_link_options(ish PRIVATE -Wl,--gc-sections)
         endif()
     endif()
 endif()
-
-
-

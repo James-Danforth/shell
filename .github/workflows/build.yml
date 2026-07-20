@@ -1,4 +1,4 @@
-name: CShell CI
+name: IShell CI
 
 on:
   push:
@@ -38,12 +38,12 @@ jobs:
       if: matrix.os == 'ubuntu-latest'
       uses: actions/upload-artifact@v4
       with:
-        name: cshell-linux
-        path: build/cshell
+        name: ish-linux
+        path: build/ish
 
     - name: Upload artifacts (Windows)
       if: matrix.os == 'windows-latest'
       uses: actions/upload-artifact@v4
       with:
-        name: cshell-windows
-        path: build/cshell.exe
+        name: ish-windows
+        path: build/ish.exe

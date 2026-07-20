@@ -1,6 +1,6 @@
-# CShell (Skeleton Version)
+# IShell (Intelligent Shell)
 
-`cshell` is a fast, lightweight, and highly portable custom shell written in C. It is designed to compile on Windows and Linux and optimized for low latency and small binary footprint. This skeleton codebase is pre-configured with design plans and build pipelines for direct, embedded integration of `llama.cpp` using the C API (`llama.h`).
+`ishell` is a fast, lightweight, and highly portable custom shell written in C, integrated with the Google Gemini Cloud API for instant, intelligent ReAct command auditing and scripting. It is designed to compile on Windows and Linux and optimized for low latency and small binary footprint.
 
 ---
 
@@ -11,7 +11,7 @@
   - Uses Link-Time Optimization (LTO) in CMake Release builds.
   - Formulated to compile into a single stripped release binary.
   - Zero redundant allocations during command parsing (tokenizes in-place).
-- **Embedded AI Ready:** Hooks and architecture documentation are set up to support direct static linking of `libllama` for offline AI suggestions and interactive command help.
+- **Decoupled Gemini Cloud AI**: Instantly answers queries and evaluates tasks using `gemini-1.5-flash` in <2 seconds.
 
 ---
 
@@ -21,11 +21,12 @@
 shell/
 ├── CMakeLists.txt              # CMake build configuration
 ├── README.md                   # Setup and usage guide
+├── .env                        # Local API configuration (untracked)
 ├── .github/
 │   └── workflows/
 │       └── build.yml           # GitHub Actions CI pipeline
 ├── docs/
-│   └── architecture.md         # Detailed design and llama.cpp embedding documentation
+│   └── architecture.md         # Detailed design documentation
 └── src/
     ├── main.c                  # Core REPL loop & AI invocation hooks
     ├── parser.h / parser.c     # Space and quote-aware command parsing
@@ -43,7 +44,7 @@ shell/
   - **Linux:** GCC or Clang.
 
 ### How to Compile Locally
-Open your terminal (PowerShell/CMD on Windows, or bash/zsh on Linux) and run:
+Open your terminal and run:
 
 ```bash
 # Configure the build in Release mode (this optimizes for maximum speed & size reduction)
@@ -54,8 +55,8 @@ cmake --build build --config Release
 ```
 
 The resulting binary will be located at:
-- **Windows:** `build/Release/cshell.exe`
-- **Linux:** `build/cshell`
+- **Windows:** `build/Release/ish.exe`
+- **Linux:** `build/ish`
 
 ---
 
@@ -64,10 +65,10 @@ The resulting binary will be located at:
 To launch the shell:
 ```bash
 # On Windows
-./build/Release/cshell.exe
+./build/Release/ish.exe
 
 # On Linux
-./build/cshell
+./build/ish
 ```
 
 ### Supported Built-in Commands
@@ -77,26 +78,21 @@ To launch the shell:
 
 ---
 
-## AI Model Setup & Usage
+## AI Setup & Usage
 
-`cshell` is fully AI-capable and loads model weights on demand when you perform your first query.
+`ishell` is fully AI-capable and uses the Google Gemini API to execute and analyze requests.
 
-### 1. Download Model Weights
-You can use any GGUF format model. For fast CPU generation, a small instruction-tuned model is recommended:
-- **Recommended Model:** [Qwen-2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) (or similar 0.5B to 1.5B model).
-- Download the GGUF file (e.g., `qwen2.5-0.5b-instruct-q8_0.gguf`).
+### 1. Configure API Key
+Create a `.env` file in the root folder of `ishell` and add your API key:
+```ini
+GOOGLE_API=your_gemini_api_key_here
+```
+*(You can also set the `GEMINI_API_KEY` environment variable directly.)*
 
-### 2. Configure Model Path
-By default, `cshell` searches for a file named `model.gguf` in your current working directory.
-- Either **rename** your downloaded GGUF file to `model.gguf` and place it in the directory from which you run `cshell`.
-- Or **define** the environment variable `CSHELL_MODEL` pointing to the absolute path of your GGUF file:
-  - **Windows (PowerShell):** `$env:CSHELL_MODEL="C:\path\to\model.gguf"`
-  - **Linux (Bash):** `export CSHELL_MODEL="/path/to/model.gguf"`
-
-### 3. Query the AI
-Start `cshell` and prefix your prompt with `?` to stream responses directly in the terminal:
+### 2. Query the AI
+Start `ish` and prefix your prompt with `?` to stream responses directly in the terminal:
 ```text
-[C:\Users] cshell> ?How do I find processes listening on port 8080 in Windows?
+[C:\Users] ishell> ?How do I find processes listening on port 8080 in Windows?
 
 [AI Assistant]:
 You can open PowerShell or Command Prompt and run:
@@ -104,4 +100,3 @@ netstat -ano | findstr :8080
 
 This will display the PID of the process using that port.
 ```
-

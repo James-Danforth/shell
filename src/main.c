@@ -35,9 +35,9 @@ static void print_prompt(void) {
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) != NULL) {
         // Extract the last folder name for a cleaner prompt, or show full path
-        printf("[%s] cshell> ", cwd);
+        printf("[%s] ishell> ", cwd);
     } else {
-        printf("cshell> ");
+        printf("ishell> ");
     }
     fflush(stdout);
 }
@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
         // Run in script mode
         input = fopen(argv[1], "r");
         if (input == NULL) {
-            fprintf(stderr, "cshell: cannot open script file '%s': ", argv[1]);
+            fprintf(stderr, "ishell: cannot open script file '%s': ", argv[1]);
             perror("");
             return EXIT_FAILURE;
         }
@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
 
     if (interactive) {
         printf("==========================================\n");
-        printf(" Welcome to CShell (AI-Capable Version)  \n");
+        printf(" Welcome to IShell (AI-Capable Version)  \n");
         printf(" Portability: Windows & Linux             \n");
         printf(" Prefix queries with '?' to ask AI.       \n");
         printf(" Type 'help' to see built-in commands.    \n");
@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         // Read line of input
         if (fgets(line, sizeof(line), input) == NULL) {
             if (interactive) {
-                printf("\nExiting cshell...\n");
+                printf("\nExiting ishell...\n");
             }
             break;
         }
@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
             // Special exit code returned by built-in 'exit'
             if (status == -999) {
                 if (interactive) {
-                    printf("Exiting cshell...\n");
+                    printf("Exiting ishell...\n");
                 }
                 last_status = EXIT_SUCCESS;
                 break;
