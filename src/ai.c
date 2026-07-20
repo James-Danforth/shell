@@ -728,13 +728,14 @@ void ai_query(const char *prompt) {
             n_past++;
         }
 
-        if (n_past < cached_tokens_count) {
-            llama_memory_seq_rm(llama_get_memory(ctx), 0, n_past, -1);
-        }
-
         // We must re-evaluate the last token if everything matched, to generate its logits
         if (n_past == n_tokens && n_past > 0) {
             n_past--;
+        }
+
+        // Query the actual maximum position in the KV cache for sequence 0
+        llama_pos kv_max_pos = llama_memory_seq_pos_max(llama_get_memory(ctx), 0);
+        if (kv_max_pos >= n_past) {
             llama_memory_seq_rm(llama_get_memory(ctx), 0, n_past, -1);
         }
 
