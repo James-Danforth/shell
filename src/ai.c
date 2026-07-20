@@ -479,13 +479,13 @@ void ai_query(const char *prompt) {
     }
 
     // Allocate system prompt on heap
-    char *sys_prompt = malloc(32768);
+    char *sys_prompt = malloc(8192);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\ncshell: out of memory allocating system prompt\n");
         return;
     }
 
-    snprintf(sys_prompt, 32768,
+    snprintf(sys_prompt, 8192,
              "You are a helpful CShell AI assistant. You are running on %s. "
              "Current directory: %s.\n\n"
              "You have access to the following built-in shell commands:\n"
@@ -498,22 +498,16 @@ void ai_query(const char *prompt) {
              "- help: print help menu\n"
              "- exit: exit cshell\n"
              "You can also run any standard OS executables/commands available on the system PATH.\n\n"
-             "Rules for running commands:\n"
-             "1. If you need to run a command to gather information (e.g., to list files, read a file, etc.), "
-             "reply ONLY with 'COMMAND: <exact_command>' (with no quotes, markdown formatting, or explanations).\n"
-             "2. If the request does NOT require running any command, or if you already have all the information needed, "
-             "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Instead, write your final response directly to the user (without any COMMAND prefix).\n"
-             "3. CRITICAL: If you have already executed a command and have received the observation containing its output, "
-             "do NOT output the command again. Instead, use the information in the observation to answer the user directly.",
+             "Formatting Rules:\n"
+             "- To run a command, reply EXACTLY in the format: COMMAND: <exact_command> (with no quotes, explanations, or formatting).\n"
+             "- To answer the user directly (when no command is needed, or after you have completed running commands), "
+             "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Just write your final response directly to the user.",
 #ifdef _WIN32
              "Windows",
 #else
              "Linux",
 #endif
              cwd);
-
-    // Append directory structure and file contents to system prompt
-    append_directory_context(sys_prompt, 32768, prompt);
 
     // Initialize or update index 0 system prompt in history
     if (history_count == 0) {
@@ -524,12 +518,23 @@ void ai_query(const char *prompt) {
     }
     free(sys_prompt);
 
-    // Add user's prompt to history, sanitizing it to prevent special token parsing issues
-    char *sanitized_user_prompt = malloc(strlen(prompt) * 2 + 1);
-    if (sanitized_user_prompt != NULL) {
-        sanitize_context_text(sanitized_user_prompt, prompt, strlen(prompt) * 2 + 1);
-        add_history_message("user", sanitized_user_prompt);
-        free(sanitized_user_prompt);
+    // Prepare user prompt with appended directory context
+    char *user_message_buf = malloc(32768);
+    if (user_message_buf != NULL) {
+        snprintf(user_message_buf, 32768, 
+                 "User Request:\n%s\n\n", prompt);
+        append_directory_context(user_message_buf, 32768, prompt);
+
+        // Sanitize the user message to prevent special token parsing issues
+        char *sanitized_user_msg = malloc(strlen(user_message_buf) * 2 + 1);
+        if (sanitized_user_msg != NULL) {
+            sanitize_context_text(sanitized_user_msg, user_message_buf, strlen(user_message_buf) * 2 + 1);
+            add_history_message("user", sanitized_user_msg);
+            free(sanitized_user_msg);
+        } else {
+            add_history_message("user", user_message_buf);
+        }
+        free(user_message_buf);
     } else {
         add_history_message("user", prompt);
     }
