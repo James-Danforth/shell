@@ -22,6 +22,7 @@
 #endif
 
 static char gemini_api_key[256] = "";
+static char gemini_model_name[128] = "gemini-1.5-flash";
 
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
@@ -515,6 +516,59 @@ static char * get_api_key(void) {
     return NULL;
 }
 
+static char * get_model_name(void) {
+    const char * envs[] = {"GEMINI_MODEL", "GOOGLE_MODEL"};
+    for (int i = 0; i < 2; i++) {
+        const char * val = getenv(envs[i]);
+        if (val != NULL && strlen(val) > 0) {
+            return strdup(val);
+        }
+    }
+
+    FILE * f = fopen(".env", "r");
+    if (f != NULL) {
+        char line[512];
+        while (fgets(line, sizeof(line), f) != NULL) {
+            char * eq = strchr(line, '=');
+            if (eq != NULL) {
+                *eq = '\0';
+                char * key = line;
+                char * val = eq + 1;
+
+                char * hash = strchr(val, '#');
+                if (hash != NULL) {
+                    *hash = '\0';
+                }
+
+                while (*key == ' ' || *key == '\t') key++;
+                char * end_key = key + strlen(key) - 1;
+                while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
+                    *end_key = '\0';
+                    end_key--;
+                }
+
+                while (*val == ' ' || *val == '\t') val++;
+                char * end_val = val + strlen(val) - 1;
+                while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
+                    *end_val = '\0';
+                    end_val--;
+                }
+                if (*val == '"' || *val == '\'') {
+                    val++;
+                }
+
+                if (strcmp(key, "GEMINI_MODEL") == 0 || strcmp(key, "GOOGLE_MODEL") == 0) {
+                    fclose(f);
+                    return strdup(val);
+                }
+            }
+        }
+        fclose(f);
+    }
+
+    return NULL;
+}
+
 bool ai_init(const char *model_path) {
     (void)model_path;
     char * key = get_api_key();
@@ -528,6 +582,13 @@ bool ai_init(const char *model_path) {
     strncpy(gemini_api_key, key, sizeof(gemini_api_key) - 1);
     gemini_api_key[sizeof(gemini_api_key) - 1] = '\0';
     free(key);
+
+    char * model = get_model_name();
+    if (model != NULL) {
+        strncpy(gemini_model_name, model, sizeof(gemini_model_name) - 1);
+        gemini_model_name[sizeof(gemini_model_name) - 1] = '\0';
+        free(model);
+    }
     return true;
 }
 
@@ -746,10 +807,10 @@ void ai_query(const char *prompt) {
 
         char curl_cmd[2048];
         snprintf(curl_cmd, sizeof(curl_cmd),
-                 "curl -s -X POST \"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=%s\" "
+                 "curl -s -X POST \"https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s\" "
                  "-H \"Content-Type: application/json\" "
                  "-d @temp_payload.json > temp_response.json",
-                 gemini_api_key);
+                 gemini_model_name, gemini_api_key);
 
         int curl_status = system(curl_cmd);
         remove("temp_payload.json");
