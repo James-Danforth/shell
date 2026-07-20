@@ -590,8 +590,6 @@ void ai_query(const char *prompt) {
                     new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
                 }
             }
-        }
-
         } else if (new_len > buf_size) {
             buf_size = new_len + 1;
             char * new_prompt = realloc(formatted_prompt, buf_size);
