@@ -782,12 +782,33 @@ void ai_query(const char *prompt) {
         }
 
         char *extracted_text = extract_json_text(json_res);
-        free(json_res);
-
         if (extracted_text == NULL) {
-            fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+            const char * err_p = strstr(json_res, "\"message\": \"");
+            if (err_p == NULL) {
+                err_p = strstr(json_res, "\"message\":\"");
+            }
+            if (err_p != NULL) {
+                err_p = strchr(err_p, ':');
+                if (err_p != NULL) {
+                    err_p++;
+                    while (*err_p == ' ' || *err_p == '\t' || *err_p == '"') err_p++;
+                    char err_msg[256] = "";
+                    int idx = 0;
+                    while (*err_p != '\0' && *err_p != '"' && *err_p != '\\' && idx < sizeof(err_msg) - 1) {
+                        err_msg[idx++] = *err_p++;
+                    }
+                    err_msg[idx] = '\0';
+                    fprintf(stderr, "\n[Gemini API Error]: %s\n", err_msg);
+                } else {
+                    fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+                }
+            } else {
+                fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+            }
+            free(json_res);
             break;
         }
+        free(json_res);
 
         char *response = malloc(strlen(extracted_text) + 1);
         json_unescape(response, extracted_text);
