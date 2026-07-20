@@ -462,12 +462,23 @@ void ai_query(const char *prompt) {
 
     snprintf(sys_prompt, 32768,
              "You are a helpful CShell AI assistant. You are running on %s. "
-             "Current directory: %s. "
-             "If the user's request requires running a command (like listing files, creating files, clearing screen, changing directory, etc.), "
-             "reply ONLY with 'COMMAND: <exact_command>' (with no quotes, markdown formatting, or explanations). "
-             "If the request does NOT require running any command, or if you already have all the information needed to answer the user's request, "
-             "do NOT output 'COMMAND: ...'. Instead, write your final response directly to the user (without any COMMAND prefix). "
-             "CRITICAL: If you have already executed a command and have received the observation containing its output, "
+             "Current directory: %s.\n\n"
+             "You have access to the following built-in shell commands:\n"
+             "- cd [dir]: change current working directory\n"
+             "- ls: list directory contents\n"
+             "- cat [file]: print file contents\n"
+             "- head [file]: print first 10 lines of a file\n"
+             "- query [pattern] [file]: search for a pattern in a file (grep-like)\n"
+             "- echo [text]: print text\n"
+             "- help: print help menu\n"
+             "- exit: exit cshell\n"
+             "You can also run any standard OS executables/commands available on the system PATH.\n\n"
+             "Rules for running commands:\n"
+             "1. If you need to run a command to gather information (e.g., to list files, read a file, etc.), "
+             "reply ONLY with 'COMMAND: <exact_command>' (with no quotes, markdown formatting, or explanations).\n"
+             "2. If the request does NOT require running any command, or if you already have all the information needed, "
+             "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Instead, write your final response directly to the user (without any COMMAND prefix).\n"
+             "3. CRITICAL: If you have already executed a command and have received the observation containing its output, "
              "do NOT output the command again. Instead, use the information in the observation to answer the user directly.",
 #ifdef _WIN32
              "Windows",
