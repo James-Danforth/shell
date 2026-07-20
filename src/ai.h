@@ -4,23 +4,23 @@
 #include <stdbool.h>
 
 /**
- * Initializes the llama.cpp backend, loads the model from the specified file,
- * and creates the context.
+ * Initializes the AI engine, loading/verifying the Gemini API key.
  *
- * @param model_path Path to the GGUF model weights file.
- * @return true on success, false on failure.
+ * @param model_path Unused (retained for signature compatibility).
+ * @return true on success (key found), false on failure.
  */
 bool ai_init(const char *model_path);
 
 /**
- * Runs inference on the given prompt, streaming the response directly to stdout.
+ * Runs the ReAct agent loop using Google Gemini API, sending requests via curl,
+ * and presenting the output to the user.
  *
  * @param prompt User prompt string.
  */
 void ai_query(const char *prompt);
 
 /**
- * Frees llama context, model weights, and backend resources.
+ * Cleans up AI history and allocations.
  */
 void ai_cleanup(void);
 

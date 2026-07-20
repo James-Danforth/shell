@@ -1,6 +1,4 @@
 #include "ai.h"
-#include <llama.h>
-#include <ggml.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,12 +21,7 @@
 #include <dirent.h>
 #endif
 
-static struct llama_model * model = NULL;
-static struct llama_context * ctx = NULL;
-static const struct llama_vocab * vocab = NULL;
-
-static llama_token * cached_tokens = NULL;
-static int32_t cached_tokens_count = 0;
+static char gemini_api_key[256] = "";
 
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
@@ -123,22 +116,27 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
     return fallback;
 }
 
-#define MAX_HISTORY 32
-static struct llama_chat_message history[MAX_HISTORY];
+struct chat_message {
+    char * role;
+    char * content;
+};
+
+#define MAX_HISTORY 64
+static struct chat_message history[MAX_HISTORY];
 static int history_count = 0;
 
 static void clear_history(void) {
     for (int i = 0; i < history_count; i++) {
-        free((void*)history[i].role);
-        free((void*)history[i].content);
+        free(history[i].role);
+        free(history[i].content);
     }
     history_count = 0;
 }
 
 static void add_history_message(const char *role, const char *content) {
     if (history_count >= MAX_HISTORY) {
-        free((void*)history[0].role);
-        free((void*)history[0].content);
+        free(history[0].role);
+        free(history[0].content);
         for (int i = 1; i < history_count; i++) {
             history[i - 1] = history[i];
         }
@@ -159,25 +157,25 @@ static int estimate_history_tokens(void) {
 }
 
 static void prune_history_if_needed(void) {
-    if (estimate_history_tokens() < 14000) {
+    if (estimate_history_tokens() < 30000) {
         return;
     }
     if (history_count > 6) {
-        // Discard 4 intermediate turns starting at index 2 (first assistant command and user observation)
-        int discard_start = 2;
+        // Discard 4 intermediate turns starting at index 1 (since index 0 is the original user query + code)
+        int discard_start = 1;
         int discard_count = 4;
 
         if (history_count >= discard_start + discard_count) {
             for (int i = 0; i < discard_count; i++) {
-                free((void*)history[discard_start + i].role);
-                free((void*)history[discard_start + i].content);
+                free(history[discard_start + i].role);
+                free(history[discard_start + i].content);
             }
             for (int i = discard_start + discard_count; i < history_count; i++) {
                 history[i - discard_count] = history[i];
             }
             history_count -= discard_count;
 
-            // Insert system note at index discard_start (after system and original user prompt)
+            // Insert system note at index discard_start (after original user prompt)
             for (int i = history_count; i > discard_start; i--) {
                 history[i] = history[i - 1];
             }
@@ -216,25 +214,19 @@ static bool is_write_command(const char *cmd) {
 }
 
 static char *capture_cshell_command(const char *cmd) {
-    // Save current stdout descriptor
     int stdout_fd = dup(1);
     if (stdout_fd < 0) return NULL;
 
-    // Open a temporary file to capture CShell stdout
     FILE *temp_f = fopen("cshell_temp_out.txt", "w");
     if (temp_f == NULL) {
         close(stdout_fd);
         return NULL;
     }
 
-    // Flush current stdout buffer before redirecting
     fflush(stdout);
-
-    // Redirect stdout to the temp file
     dup2(fileno(temp_f), 1);
-    fclose(temp_f); // The underlying file descriptor remains active under fd 1
+    fclose(temp_f);
 
-    // Parse and execute command inside CShell natively!
     int cmd_argc = 0;
     char *cmd_copy = strdup(cmd);
     char **cmd_argv = parse_input(cmd_copy, &cmd_argc);
@@ -244,12 +236,10 @@ static char *capture_cshell_command(const char *cmd) {
     }
     free(cmd_copy);
 
-    // Flush CShell's output buffer and restore original stdout descriptor
     fflush(stdout);
     dup2(stdout_fd, 1);
     close(stdout_fd);
 
-    // Read the temp file contents back into a string
     FILE *read_f = fopen("cshell_temp_out.txt", "r");
     if (read_f == NULL) {
         return NULL;
@@ -282,29 +272,17 @@ static char *capture_cshell_command(const char *cmd) {
         }
     }
     fclose(read_f);
-
-    // Remove the temp file from the disk
     remove("cshell_temp_out.txt");
 
     return out_buf;
 }
 
-// Callback to suppress informational loading logs but print warnings and errors
-static void silent_log_callback(enum ggml_log_level level, const char * text, void * user_data) {
-    (void)user_data;
-    if (level >= GGML_LOG_LEVEL_WARN) {
-        fprintf(stderr, "%s", text);
-    }
-}
-
-// Replaces "<|" with "< |" to prevent the llama.cpp tokenizer from interpreting
-// it as control/special tokens (like `<|im_start|>`) when reading file content.
 static void sanitize_context_text(char *dest, const char *src, size_t dest_max) {
     size_t i = 0;
     size_t j = 0;
     size_t src_len = strlen(src);
     while (i < src_len && j < dest_max - 1) {
-        if (i + 2 <= src_len && strncmp(src + i, "<|", 2) == 0) {
+        if (i + 2 <= src_len && strncmp(src + i, "< |", 2) == 0) {
             if (j + 3 < dest_max - 1) {
                 strcpy(dest + j, "< |");
                 j += 3;
@@ -319,49 +297,6 @@ static void sanitize_context_text(char *dest, const char *src, size_t dest_max) 
     dest[j] = '\0';
 }
 
-bool ai_init(const char *model_path) {
-    if (model != NULL) {
-        return true; // Already initialized
-    }
-
-    // Set the silent log callback to keep shell output clean
-    llama_log_set(silent_log_callback, NULL);
-
-    // Initialize backend
-    llama_backend_init();
-
-    struct llama_model_params model_params = llama_model_default_params();
-    // Set to 0 to run purely on CPU and prevent GPU driver/VRAM crashes on Windows.
-    model_params.n_gpu_layers = 0;
-    model_params.use_mmap = false; // Disable memory mapping to avoid access violation crashes during file read on Windows
-
-    model = llama_model_load_from_file(model_path, model_params);
-    if (model == NULL) {
-        fprintf(stderr, "\ncshell: failed to load model from '%s'\n", model_path);
-        return false;
-    }
-
-    vocab = llama_model_get_vocab(model);
-
-    struct llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = 16384;         // 16384 token context window to handle large script/code reviews
-    ctx_params.n_batch = 512;         // Safe default logical batch size
-    ctx_params.n_threads = 4;         // Default CPU threads for inference
-    ctx_params.n_threads_batch = 4;   // Default CPU threads for batch evaluation
-    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-
-    ctx = llama_init_from_model(model, ctx_params);
-    if (ctx == NULL) {
-        fprintf(stderr, "\ncshell: failed to create context from model\n");
-        llama_model_free(model);
-        model = NULL;
-        vocab = NULL;
-        return false;
-    }
-
-    return true;
-}
-
 static void append_directory_context(char *context_buf, size_t buf_max, const char *user_prompt) {
     size_t len = strlen(context_buf);
     if (len >= buf_max - 256) {
@@ -371,7 +306,6 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
     strncat(context_buf, "\n--- Directory Layout & Text File Contents ---\n", buf_max - len - 1);
     len = strlen(context_buf);
 
-    // Scan the current directory and the src/ subdirectory
     const char *dirs[] = {".", "src"};
     int num_dirs = sizeof(dirs) / sizeof(dirs[0]);
 
@@ -395,7 +329,6 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
                 if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
                     continue;
                 }
-                // Skip git metadata, build directories, submodules, and model binaries
                 if (strcmp(name, ".git") == 0 || strcmp(name, "build") == 0 ||
                     strcmp(name, "llama.cpp") == 0 || strcmp(name, "model.gguf") == 0 ||
                     strstr(name, ".exe") != NULL || strstr(name, ".dll") != NULL ||
@@ -413,10 +346,8 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
                     strncat(context_buf, file_desc, buf_max - len - 1);
                     len = strlen(context_buf);
 
-                    // Check if the user prompt mentions this file
                     bool is_mentioned = (user_prompt != NULL && strstr(user_prompt, name) != NULL);
 
-                    // Only read text and source files
                     const char *ext = strrchr(name, '.');
                     bool is_text = false;
                     if (ext != NULL) {
@@ -440,7 +371,6 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
 
                             char file_line[256];
                             int lines_read = 0;
-                            // Load up to 1000 lines (full file content for mentioned file)
                             while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 1000 && len < buf_max - 512) {
                                 char sanitized_line[512];
                                 sanitize_context_text(sanitized_line, file_line, sizeof(sanitized_line));
@@ -530,51 +460,176 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
     }
 }
 
-static int32_t apply_chatml_template_fallback(
-    const struct llama_chat_message * chat,
-    size_t n_msg,
-    bool add_ass,
-    char * buf,
-    int32_t length) {
-    
-    int32_t total_len = 0;
-    for (size_t i = 0; i < n_msg; i++) {
-        total_len += (int32_t)(strlen("<|im_start|>") + strlen(chat[i].role) + 1 + strlen(chat[i].content) + strlen("<|im_end|>\n"));
+static char * get_api_key(void) {
+    const char * envs[] = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_API"};
+    for (int i = 0; i < 3; i++) {
+        const char * val = getenv(envs[i]);
+        if (val != NULL && strlen(val) > 0) {
+            return strdup(val);
+        }
     }
-    if (add_ass) {
-        total_len += (int32_t)strlen("<|im_start|>assistant\n");
+
+    FILE * f = fopen(".env", "r");
+    if (f != NULL) {
+        char line[512];
+        while (fgets(line, sizeof(line), f) != NULL) {
+            char * eq = strchr(line, '=');
+            if (eq != NULL) {
+                *eq = '\0';
+                char * key = line;
+                char * val = eq + 1;
+
+                char * hash = strchr(val, '#');
+                if (hash != NULL) {
+                    *hash = '\0';
+                }
+
+                while (*key == ' ' || *key == '\t') key++;
+                char * end_key = key + strlen(key) - 1;
+                while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
+                    *end_key = '\0';
+                    end_key--;
+                }
+
+                while (*val == ' ' || *val == '\t') val++;
+                char * end_val = val + strlen(val) - 1;
+                while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
+                    *end_val = '\0';
+                    end_val--;
+                }
+                if (*val == '"' || *val == '\'') {
+                    val++;
+                }
+
+                if (strcmp(key, "GEMINI_API_KEY") == 0 || 
+                    strcmp(key, "GOOGLE_API_KEY") == 0 || 
+                    strcmp(key, "GOOGLE_API") == 0) {
+                    fclose(f);
+                    return strdup(val);
+                }
+            }
+        }
+        fclose(f);
     }
-    
-    if (buf == NULL || length == 0) {
-        return total_len;
+
+    return NULL;
+}
+
+bool ai_init(const char *model_path) {
+    (void)model_path;
+    char * key = get_api_key();
+    if (key == NULL) {
+        fprintf(stderr, "\n[cshell] Error: Gemini API key is not configured.\n"
+                        "Please get a free API key from https://aistudio.google.com/ and set it:\n"
+                        "  Option 1: Add a '.env' file in the directory containing GOOGLE_API=your_key\n"
+                        "  Option 2: set GEMINI_API_KEY=your_key\n\n");
+        return false;
     }
-    
-    if (total_len >= length) {
-        return total_len;
+    strncpy(gemini_api_key, key, sizeof(gemini_api_key) - 1);
+    gemini_api_key[sizeof(gemini_api_key) - 1] = '\0';
+    free(key);
+    return true;
+}
+
+static void json_escape(char *dest, const char *src, size_t max_len) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j < max_len - 3; i++) {
+        char c = src[i];
+        if (c == '"') {
+            dest[j++] = '\\';
+            dest[j++] = '"';
+        } else if (c == '\\') {
+            dest[j++] = '\\';
+            dest[j++] = '\\';
+        } else if (c == '\n') {
+            dest[j++] = '\\';
+            dest[j++] = 'n';
+        } else if (c == '\r') {
+            dest[j++] = '\\';
+            dest[j++] = 'r';
+        } else if (c == '\t') {
+            dest[j++] = '\\';
+            dest[j++] = 't';
+        } else {
+            dest[j++] = c;
+        }
     }
-    
-    buf[0] = '\0';
-    for (size_t i = 0; i < n_msg; i++) {
-        strcat(buf, "<|im_start|>");
-        strcat(buf, chat[i].role);
-        strcat(buf, "\n");
-        strcat(buf, chat[i].content);
-        strcat(buf, "<|im_end|>\n");
+    dest[j] = '\0';
+}
+
+static void json_unescape(char *dest, const char *src) {
+    while (*src) {
+        if (*src == '\\') {
+            src++;
+            if (*src == 'n') {
+                *dest++ = '\n';
+            } else if (*src == 'r') {
+                *dest++ = '\r';
+            } else if (*src == 't') {
+                *dest++ = '\t';
+            } else if (*src == '"') {
+                *dest++ = '"';
+            } else if (*src == '\\') {
+                *dest++ = '\\';
+            } else {
+                *dest++ = *src;
+            }
+        } else {
+            *dest++ = *src;
+        }
+        src++;
     }
-    if (add_ass) {
-        strcat(buf, "<|im_start|>assistant\n");
+    *dest = '\0';
+}
+
+static char * extract_json_text(const char * json_str) {
+    const char * p = strstr(json_str, "\"text\": \"");
+    if (p == NULL) {
+        p = strstr(json_str, "\"text\":\"");
+        if (p == NULL) return NULL;
+        p += 8;
+    } else {
+        p += 9;
     }
-    
-    return total_len;
+
+    size_t capacity = 8192;
+    char * text = malloc(capacity);
+    if (text == NULL) return NULL;
+
+    size_t len = 0;
+    while (*p != '\0') {
+        if (*p == '"') {
+            break;
+        }
+        if (*p == '\\') {
+            if (*(p + 1) == '"') {
+                if (len + 2 >= capacity) {
+                    capacity *= 2;
+                    text = realloc(text, capacity);
+                }
+                text[len++] = '\\';
+                text[len++] = '"';
+                p += 2;
+                continue;
+            }
+        }
+        if (len + 1 >= capacity) {
+            capacity *= 2;
+            text = realloc(text, capacity);
+        }
+        text[len++] = *p;
+        p++;
+    }
+    text[len] = '\0';
+    return text;
 }
 
 void ai_query(const char *prompt) {
-    if (model == NULL || ctx == NULL || vocab == NULL) {
-        fprintf(stderr, "\ncshell: AI engine is not initialized\n");
+    if (strlen(gemini_api_key) == 0) {
+        fprintf(stderr, "\ncshell: Gemini API key is not initialized\n");
         return;
     }
 
-    // Get current directory for AI context
     char cwd[PATH_MAX] = "";
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
         strcpy(cwd, "unknown");
@@ -593,292 +648,171 @@ void ai_query(const char *prompt) {
         return;
     }
 
-    // Reset prompt cache and KV cache if history is empty
     if (history_count == 0) {
-        llama_memory_clear(llama_get_memory(ctx), true);
-        free(cached_tokens);
-        cached_tokens = NULL;
-        cached_tokens_count = 0;
-    }
+        size_t user_buf_size = 262144;
+        char *user_message_buf = malloc(user_buf_size);
+        if (user_message_buf != NULL) {
+            snprintf(user_message_buf, user_buf_size, 
+                     "User Request:\n%s\n\n"
+                     "Note: The directory layout and the contents of files mentioned in your request are provided below. "
+                     "Please read them directly and answer the request using the 'ANSWER:' format. "
+                     "Do NOT run any shell commands (like ls, cat, head) to view them.\n", prompt);
+            append_directory_context(user_message_buf, user_buf_size, prompt);
 
-    // Initialize or update index 0 system prompt in history
-    if (history_count == 0) {
-        add_history_message("system", sys_prompt);
-    } else {
-        free((void*)history[0].content);
-        history[0].content = strdup(sys_prompt);
-    }
-    free(sys_prompt);
-
-    // Prepare user prompt with appended directory context
-    size_t user_buf_size = 262144; // 256KB
-    char *user_message_buf = malloc(user_buf_size);
-    if (user_message_buf != NULL) {
-        snprintf(user_message_buf, user_buf_size, 
-                 "User Request:\n%s\n\n", prompt);
-        append_directory_context(user_message_buf, user_buf_size, prompt);
-
-        // Sanitize the user message to prevent special token parsing issues
-        char *sanitized_user_msg = malloc(strlen(user_message_buf) * 2 + 1);
-        if (sanitized_user_msg != NULL) {
-            sanitize_context_text(sanitized_user_msg, user_message_buf, strlen(user_message_buf) * 2 + 1);
-            add_history_message("user", sanitized_user_msg);
-            free(sanitized_user_msg);
+            char *sanitized_user_msg = malloc(strlen(user_message_buf) * 2 + 1);
+            if (sanitized_user_msg != NULL) {
+                sanitize_context_text(sanitized_user_msg, user_message_buf, strlen(user_message_buf) * 2 + 1);
+                add_history_message("user", sanitized_user_msg);
+                free(sanitized_user_msg);
+            } else {
+                add_history_message("user", user_message_buf);
+            }
+            free(user_message_buf);
         } else {
-            add_history_message("user", user_message_buf);
+            add_history_message("user", prompt);
         }
-        free(user_message_buf);
     } else {
         add_history_message("user", prompt);
     }
 
-    // ReAct Agent Loop
     bool continue_agent_loop = true;
     int loop_iterations = 0;
     char executed_cmds[5][256];
     int executed_cmds_count = 0;
 
-    int32_t total_tokens_evaluated = 0;
-
     while (continue_agent_loop && loop_iterations < 5) {
         loop_iterations++;
-        
-        int32_t prev_history_count = history_count;
         prune_history_if_needed();
-        if (history_count != prev_history_count) {
-            // Context was pruned, clear KV cache and reset cached tokens
-            llama_memory_clear(llama_get_memory(ctx), true);
-            free(cached_tokens);
-            cached_tokens = NULL;
-            cached_tokens_count = 0;
-            total_tokens_evaluated = 0;
-        }
 
-        // 1. Format prompt using chat template
-        const char * tmpl = llama_model_chat_template(model, NULL);
-        if (tmpl == NULL) {
-            tmpl = "{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}";
-        }
-
-        size_t total_chat_chars = 0;
-        for (int i = 0; i < history_count; i++) {
-            total_chat_chars += strlen(history[i].content);
-        }
-        int32_t buf_size = 2 * (int32_t)total_chat_chars + 1024;
-        char * formatted_prompt = malloc(buf_size);
-        if (formatted_prompt == NULL) {
-            fprintf(stderr, "\ncshell: out of memory allocating format buffer\n");
+        FILE *f = fopen("temp_payload.json", "w");
+        if (f == NULL) {
+            fprintf(stderr, "\ncshell: failed to create payload file\n");
             break;
         }
-
-        int32_t new_len = llama_chat_apply_template(tmpl, history, history_count, true, formatted_prompt, buf_size);
-        if (new_len < 0) {
-            new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
-            if (new_len > buf_size) {
-                buf_size = new_len + 1;
-                char * new_prompt = realloc(formatted_prompt, buf_size);
-                if (new_prompt != NULL) {
-                    formatted_prompt = new_prompt;
-                    new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
-                }
-            }
-        } else if (new_len > buf_size) {
-            buf_size = new_len + 1;
-            char * new_prompt = realloc(formatted_prompt, buf_size);
-            if (new_prompt == NULL) {
-                free(formatted_prompt);
-                fprintf(stderr, "\ncshell: out of memory reallocating format buffer\n");
-                break;
-            }
-            formatted_prompt = new_prompt;
-            new_len = llama_chat_apply_template(tmpl, history, history_count, true, formatted_prompt, buf_size);
-            if (new_len < 0) {
-                new_len = apply_chatml_template_fallback(history, history_count, true, formatted_prompt, buf_size);
-            }
-        }
-
-        // DEBUG: Write the exact prompt to debug_prompt.txt
-        {
-            FILE *debug_f = fopen("debug_prompt.txt", "w");
-            if (debug_f != NULL) {
-                fprintf(debug_f, "%s", formatted_prompt);
-                fclose(debug_f);
-            }
-        }
-
-        // 2. Tokenize the entire formatted prompt
-        int32_t n_tokens_max = new_len + 16;
-        llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
-        if (tokens == NULL) {
-            free(formatted_prompt);
-            break;
-        }
-
-        int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, new_len, tokens, n_tokens_max, true, true);
-        if (n_tokens < 0) {
-            free(tokens);
-            n_tokens_max = -n_tokens;
-            tokens = malloc(n_tokens_max * sizeof(llama_token));
-            n_tokens = llama_tokenize(vocab, formatted_prompt, new_len, tokens, n_tokens_max, true, true);
-            if (n_tokens < 0) {
-                fprintf(stderr, "\ncshell: failed to tokenize prompt\n");
-                free(formatted_prompt);
-                break;
-            }
-        }
-        free(formatted_prompt);
-
-        // 3. Find common prefix (prompt caching)
-        int32_t n_past = 0;
-        while (n_past < cached_tokens_count && n_past < n_tokens && cached_tokens[n_past] == tokens[n_past]) {
-            n_past++;
-        }
-
-        // We must re-evaluate the last token if everything matched, to generate its logits
-        if (n_past == n_tokens && n_past > 0) {
-            n_past--;
-        }
-
-        // Query the actual maximum position in the KV cache for sequence 0
-        llama_pos kv_max_pos = llama_memory_seq_pos_max(llama_get_memory(ctx), 0);
-        if (kv_max_pos >= n_past) {
-            llama_memory_seq_rm(llama_get_memory(ctx), 0, n_past, -1);
-        }
-
-        // 4. Decode new tokens in chunks of n_batch
-        int32_t n_batch_sz = 512;
-        int32_t decoded = 0;
-        bool decode_failed = false;
-
-        while (decoded < n_tokens - n_past) {
-            int32_t batch_size = (n_tokens - n_past) - decoded;
-            if (batch_size > n_batch_sz) {
-                batch_size = n_batch_sz;
-            }
-
-            llama_batch batch = llama_batch_init(batch_size, 0, 1);
-            for (int32_t i = 0; i < batch_size; i++) {
-                batch.token[i] = tokens[n_past + decoded + i];
-                batch.pos[i] = n_past + decoded + i;
-                batch.n_seq_id[i] = 1;
-                batch.seq_id[i][0] = 0;
-                batch.logits[i] = (n_past + decoded + i == n_tokens - 1) ? 1 : 0;
-            }
-            batch.n_tokens = batch_size;
-
-            if (llama_decode(ctx, batch) != 0) {
-                fprintf(stderr, "\ncshell: failed to decode prompt chunk\n");
-                llama_batch_free(batch);
-                decode_failed = true;
-                break;
-            }
-            llama_batch_free(batch);
-            decoded += batch_size;
-        }
-
-        if (decode_failed) {
-            free(tokens);
-            break;
-        }
-
-        // Update cache
-        free(cached_tokens);
-        cached_tokens = tokens; // transfer ownership
-        cached_tokens_count = n_tokens;
-
-        total_tokens_evaluated = n_tokens;
-
-        // 4. Initialize sampler chain
-        struct llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-        struct llama_sampler * smpl = llama_sampler_chain_init(sparams);
-        llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
-        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-
-        // Initialize batch for token generation
-        llama_batch batch = llama_batch_init(1, 0, 1);
-
-        // Print assistant header
-        printf("\n[AI Assistant]:\n");
-        fflush(stdout);
-
-        // 5. Token generation loop
-        int32_t n_decode = 0;
-        int32_t max_tokens = 1024;
+        fprintf(f, "{\n");
+        fprintf(f, "  \"systemInstruction\": {\n");
+        fprintf(f, "    \"parts\": [\n");
         
-        llama_token new_token = llama_sampler_sample(smpl, ctx, -1);
-        char buf[256];
+        char *escaped_sys = malloc(strlen(sys_prompt) * 4 + 1);
+        json_escape(escaped_sys, sys_prompt, strlen(sys_prompt) * 4 + 1);
+        fprintf(f, "      { \"text\": \"%s\" }\n", escaped_sys);
+        free(escaped_sys);
+        
+        fprintf(f, "    ]\n");
+        fprintf(f, "  },\n");
+        fprintf(f, "  \"contents\": [\n");
 
-        char response[4096] = "";
-        int response_len = 0;
-        bool is_command = false;
-        bool checked_prefix = false;
-
-        while (n_decode < max_tokens) {
-            if (llama_vocab_is_eog(vocab, new_token)) {
-                break;
-            }
-
-            int32_t n = llama_token_to_piece(vocab, new_token, buf, sizeof(buf) - 1, 0, true);
-            if (n > 0) {
-                buf[n] = '\0';
-
-                if (response_len + n < sizeof(response) - 1) {
-                    memcpy(response + response_len, buf, n);
-                    response_len += n;
-                    response[response_len] = '\0';
-                }
-
-                if (!checked_prefix && (response_len >= 8 || (response_len >= 7 && strncmp(response, "ANSWER:", 7) == 0))) {
-                    checked_prefix = true;
-                    if (strncmp(response, "COMMAND:", 8) == 0) {
-                        is_command = true;
-                    } else if (strncmp(response, "ANSWER:", 7) == 0) {
-                        is_command = false;
-                        printf("%s", response + 7);
-                        fflush(stdout);
-                    } else {
-                        printf("%s", response);
-                        fflush(stdout);
-                    }
-                } else if (checked_prefix && !is_command) {
-                    printf("%s", buf);
-                    fflush(stdout);
-                }
-
-                if (is_command && (strchr(buf, '\n') != NULL || strchr(buf, '\r') != NULL)) {
+        bool first_content = true;
+        for (int i = 0; i < history_count; i++) {
+            const char * current_role = (strcmp(history[i].role, "assistant") == 0) ? "model" : "user";
+            
+            int next_idx = i;
+            size_t total_size = 0;
+            while (next_idx < history_count) {
+                const char * r = (strcmp(history[next_idx].role, "assistant") == 0) ? "model" : "user";
+                if (strcmp(r, current_role) != 0) {
                     break;
                 }
+                total_size += strlen(history[next_idx].content) + 4;
+                next_idx++;
             }
-
-            batch.token[0] = new_token;
-            batch.pos[0] = total_tokens_evaluated;
-            batch.n_seq_id[0] = 1;
-            batch.seq_id[0][0] = 0;
-            batch.logits[0] = 1;
-            batch.n_tokens = 1;
-
-            if (llama_decode(ctx, batch) != 0) {
-                break;
+            
+            char * merged_content = malloc(total_size + 1);
+            merged_content[0] = '\0';
+            for (int k = i; k < next_idx; k++) {
+                if (k > i) {
+                    strcat(merged_content, "\n\n");
+                }
+                strcat(merged_content, history[k].content);
             }
+            
+            char *escaped_content = malloc(strlen(merged_content) * 4 + 1);
+            json_escape(escaped_content, merged_content, strlen(merged_content) * 4 + 1);
+            free(merged_content);
+            
+            fprintf(f, "    %s{\n", first_content ? "" : ",\n");
+            fprintf(f, "      \"role\": \"%s\",\n", current_role);
+            fprintf(f, "      \"parts\": [{ \"text\": \"%s\" }]\n", escaped_content);
+            fprintf(f, "    }");
+            free(escaped_content);
+            
+            first_content = false;
+            i = next_idx - 1;
+        }
+        
+        fprintf(f, "\n  ]\n");
+        fprintf(f, "}\n");
+        fclose(f);
 
-            total_tokens_evaluated++;
-            n_decode++;
-            new_token = llama_sampler_sample(smpl, ctx, -1);
+        char curl_cmd[2048];
+        snprintf(curl_cmd, sizeof(curl_cmd),
+                 "curl -s -X POST \"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=%s\" "
+                 "-H \"Content-Type: application/json\" "
+                 "-d @temp_payload.json > temp_response.json",
+                 gemini_api_key);
+
+        int curl_status = system(curl_cmd);
+        remove("temp_payload.json");
+
+        if (curl_status != 0) {
+            fprintf(stderr, "\ncshell: curl command failed or was not found. Please ensure curl is on your PATH.\n");
+            remove("temp_response.json");
+            break;
         }
 
-        if (!checked_prefix) {
-            printf("%s", response);
+        FILE *rf = fopen("temp_response.json", "r");
+        if (rf == NULL) {
+            fprintf(stderr, "\ncshell: failed to read API response\n");
+            break;
+        }
+        fseek(rf, 0, SEEK_END);
+        long sz = ftell(rf);
+        fseek(rf, 0, SEEK_SET);
+        char *json_res = malloc(sz + 1);
+        if (json_res != NULL) {
+            size_t read_bytes = fread(json_res, 1, sz, rf);
+            json_res[read_bytes] = '\0';
+        }
+        fclose(rf);
+        remove("temp_response.json");
+
+        if (json_res == NULL) {
+            fprintf(stderr, "\ncshell: out of memory reading response\n");
+            break;
+        }
+
+        char *extracted_text = extract_json_text(json_res);
+        free(json_res);
+
+        if (extracted_text == NULL) {
+            fprintf(stderr, "\ncshell: failed to parse response JSON. Check your API key and connection.\n");
+            break;
+        }
+
+        char *response = malloc(strlen(extracted_text) + 1);
+        json_unescape(response, extracted_text);
+        free(extracted_text);
+
+        bool is_command = false;
+        const char * answer_content = NULL;
+
+        if (strncmp(response, "COMMAND:", 8) == 0) {
+            is_command = true;
+        } else if (strncmp(response, "ANSWER:", 7) == 0) {
+            answer_content = response + 7;
+            while (*answer_content == ' ' || *answer_content == '\t') {
+                answer_content++;
+            }
+        } else {
+            answer_content = response;
+        }
+
+        printf("\n[AI Assistant]:\n");
+        if (answer_content != NULL) {
+            printf("%s\n\n", answer_content);
             fflush(stdout);
         }
 
-        printf("\n\n");
-        fflush(stdout);
-
-        llama_sampler_free(smpl);
-        llama_batch_free(batch);
-
-        // 6. Handle agent action feedback
         if (is_command) {
             char *cmd = response + 8;
             while (*cmd == ' ' || *cmd == '\t' || *cmd == '\r' || *cmd == '\n') {
@@ -900,7 +834,6 @@ void ai_query(const char *prompt) {
             }
 
             if (is_none) {
-                // Guide the model back to direct response
                 add_history_message("assistant", response);
                 add_history_message("user", "Observation: No command executed. Please provide your direct response/answer to the user now.");
             } else if (strlen(cmd) > 0) {
@@ -958,10 +891,8 @@ void ai_query(const char *prompt) {
                     }
                 }
 
-                // Add the assistant response first
                 add_history_message("assistant", response);
 
-                // Now add the observation to the history. It will be decoded on the next loop iteration.
                 if (cmd_out != NULL) {
                     if (!already_run && run_cmd) {
                         printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
@@ -990,22 +921,13 @@ void ai_query(const char *prompt) {
             add_history_message("assistant", response);
             continue_agent_loop = false;
         }
+
+        free(response);
     }
+
+    free(sys_prompt);
 }
 
 void ai_cleanup(void) {
     clear_history();
-    free(cached_tokens);
-    cached_tokens = NULL;
-    cached_tokens_count = 0;
-    if (ctx != NULL) {
-        llama_free(ctx);
-        ctx = NULL;
-    }
-    if (model != NULL) {
-        llama_model_free(model);
-        model = NULL;
-    }
-    vocab = NULL;
-    llama_backend_free();
 }

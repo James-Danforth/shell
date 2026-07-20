@@ -17,14 +17,6 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Setup compiler cache
-      uses: hendrikmuhs/ccache-action@v1.2
-      with:
-        key: ${{ matrix.os }}-ccache
-        variant: ${{ matrix.os == 'windows-latest' && 'sccache' || 'ccache' }}
 
     - name: Set up MSVC Developer Command Prompt
       if: matrix.os == 'windows-latest'
@@ -33,9 +25,9 @@ jobs:
     - name: Configure CMake
       run: |
         if [ "${{ matrix.os }}" == "windows-latest" ]; then
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
         else
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
         fi
       shell: bash
 

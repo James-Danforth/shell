@@ -94,22 +94,11 @@ int main(int argc, char **argv) {
 
         // Intercept AI queries prefixed with '?'
         if (line[0] == '?') {
-            // Lazy load the model on first query
+            // Lazy initialize AI engine on first query
             if (!ai_loaded) {
-                const char *model_path = getenv("CSHELL_MODEL");
-                if (model_path == NULL) {
-                    model_path = "model.gguf"; // Default model weights path
-                }
-                
-                if (interactive) {
-                    printf("[cshell] Loading AI model from '%s'... (this may take a few seconds)\n", model_path);
-                    fflush(stdout);
-                }
-                
-                if (ai_init(model_path)) {
+                if (ai_init(NULL)) {
                     ai_loaded = true;
                 } else {
-                    fprintf(stderr, "[cshell] Failed to load AI engine. Normal shell execution active.\n");
                     continue;
                 }
             }

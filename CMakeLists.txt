@@ -65,19 +65,5 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     endif()
 endif()
 
-# Future llama.cpp integration placeholders
-# In a future phase, we will add llama.cpp as a subdirectory or find package:
-#
-# Disable building llama.cpp examples, tests, and server to speed up compile times significantly
-set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Build llama.cpp examples" FORCE)
-set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Build llama.cpp tests" FORCE)
-set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Build llama.cpp server" FORCE)
 
-# Force llama.cpp and ggml to build as static libraries so cshell.exe is a single self-contained binary
-set(BUILD_SHARED_LIBS OFF)
-set(GGML_SHARED_LIB OFF)
-
-add_subdirectory(llama.cpp EXCLUDE_FROM_ALL)
-target_link_libraries(cshell PRIVATE llama)
-target_compile_definitions(cshell PRIVATE WITH_LLAMA)
 
