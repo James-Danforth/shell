@@ -192,8 +192,29 @@ static void silent_log_callback(enum ggml_log_level level, const char * text, vo
     (void)user_data;
     if (level >= GGML_LOG_LEVEL_WARN) {
         fprintf(stderr, "%s", text);
-        fflush(stderr);
     }
+}
+
+// Replaces "<|" with "< |" to prevent the llama.cpp tokenizer from interpreting
+// it as control/special tokens (like `<|im_start|>`) when reading file content.
+static void sanitize_context_text(char *dest, const char *src, size_t dest_max) {
+    size_t i = 0;
+    size_t j = 0;
+    size_t src_len = strlen(src);
+    while (i < src_len && j < dest_max - 1) {
+        if (i + 2 <= src_len && strncmp(src + i, "<|", 2) == 0) {
+            if (j + 3 < dest_max - 1) {
+                strcpy(dest + j, "< |");
+                j += 3;
+                i += 2;
+            } else {
+                break;
+            }
+        } else {
+            dest[j++] = src[i++];
+        }
+    }
+    dest[j] = '\0';
 }
 
 bool ai_init(const char *model_path) {
@@ -319,8 +340,10 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
                             int lines_read = 0;
                             // Load up to 150 lines (full file content for mentioned file)
                             while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 150 && len < buf_max - 512) {
+                                char sanitized_line[512];
+                                sanitize_context_text(sanitized_line, file_line, sizeof(sanitized_line));
                                 strncat(context_buf, "    ", buf_max - len - 1);
-                                strncat(context_buf, file_line, buf_max - len - 1);
+                                strncat(context_buf, sanitized_line, buf_max - len - 1);
                                 len = strlen(context_buf);
                                 lines_read++;
                             }
@@ -385,8 +408,10 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
                             char file_line[256];
                             int lines_read = 0;
                             while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 150 && len < buf_max - 512) {
+                                char sanitized_line[512];
+                                sanitize_context_text(sanitized_line, file_line, sizeof(sanitized_line));
                                 strncat(context_buf, "    ", buf_max - len - 1);
-                                strncat(context_buf, file_line, buf_max - len - 1);
+                                strncat(context_buf, sanitized_line, buf_max - len - 1);
                                 len = strlen(context_buf);
                                 lines_read++;
                             }
@@ -499,8 +524,15 @@ void ai_query(const char *prompt) {
     }
     free(sys_prompt);
 
-    // Add user's prompt to history
-    add_history_message("user", prompt);
+    // Add user's prompt to history, sanitizing it to prevent special token parsing issues
+    char *sanitized_user_prompt = malloc(strlen(prompt) * 2 + 1);
+    if (sanitized_user_prompt != NULL) {
+        sanitize_context_text(sanitized_user_prompt, prompt, strlen(prompt) * 2 + 1);
+        add_history_message("user", sanitized_user_prompt);
+        free(sanitized_user_prompt);
+    } else {
+        add_history_message("user", prompt);
+    }
 
     // Clear KV cache at the start of a fresh session
     llama_memory_clear(llama_get_memory(ctx), true);
