@@ -27,6 +27,102 @@ static struct llama_model * model = NULL;
 static struct llama_context * ctx = NULL;
 static const struct llama_vocab * vocab = NULL;
 
+static llama_token * cached_tokens = NULL;
+static int32_t cached_tokens_count = 0;
+
+static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
+    if (!src || !placeholder) return NULL;
+    size_t len_placeholder = strlen(placeholder);
+    if (len_placeholder == 0) return strdup(src);
+    if (!replacement) replacement = "";
+    size_t len_rep = strlen(replacement);
+
+    const char * ins = src;
+    int count = 0;
+    const char * tmp;
+    while ((tmp = strstr(ins, placeholder))) {
+        count++;
+        ins = tmp + len_placeholder;
+    }
+
+    char * result = malloc(strlen(src) + (len_rep - len_placeholder) * count + 1);
+    if (!result) return NULL;
+
+    char * dst = result;
+    const char * curr = src;
+    while (count--) {
+        ins = strstr(curr, placeholder);
+        size_t len_front = ins - curr;
+        memcpy(dst, curr, len_front);
+        dst += len_front;
+        memcpy(dst, replacement, len_rep);
+        dst += len_rep;
+        curr = ins + len_placeholder;
+    }
+    strcpy(dst, curr);
+    return result;
+}
+
+static char * load_system_prompt(const char * os_name, const char * cwd) {
+    char * file_content = NULL;
+    FILE * f = fopen("system_prompt.txt", "r");
+    if (f == NULL) {
+        f = fopen("system_prompt.md", "r");
+    }
+
+    if (f != NULL) {
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz > 0) {
+            file_content = malloc(sz + 1);
+            if (file_content != NULL) {
+                size_t read_bytes = fread(file_content, 1, sz, f);
+                file_content[read_bytes] = '\0';
+            }
+        }
+        fclose(f);
+    }
+
+    char * prompt_replaced = NULL;
+    if (file_content != NULL) {
+        char * r1 = replace_placeholder(file_content, "{{OS}}", os_name);
+        free(file_content);
+        if (r1 != NULL) {
+            prompt_replaced = replace_placeholder(r1, "{{CWD}}", cwd);
+            free(r1);
+        }
+    }
+
+    if (prompt_replaced != NULL) {
+        return prompt_replaced;
+    }
+
+    // Default fallback prompt
+    char * fallback = malloc(8192);
+    if (fallback != NULL) {
+        snprintf(fallback, 8192,
+                 "You are a helpful CShell AI assistant. You are running on %s. "
+                 "Current directory: %s.\n\n"
+                 "You have access to the following built-in shell commands:\n"
+                 "- cd [dir]: change current working directory\n"
+                 "- ls: list directory contents\n"
+                 "- cat [file]: print file contents\n"
+                 "- head [file]: print first 10 lines of a file\n"
+                 "- query [pattern] [file]: search for a pattern in a file (grep-like)\n"
+                 "- echo [text]: print text\n"
+                 "- help: print help menu\n"
+                 "- exit: exit cshell\n"
+                 "You can also run any standard OS executables/commands available on the system PATH.\n\n"
+                 "Formatting Rules:\n"
+                 "- To run a command, reply EXACTLY in the format: COMMAND: <exact_command> (with no quotes, explanations, or formatting).\n"
+                 "- To answer the user directly (when no command is needed, or after you have completed running commands), "
+                 "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Just write your final response directly to the user.",
+                 os_name, cwd);
+    }
+    return fallback;
+}
+
 #define MAX_HISTORY 32
 static struct llama_chat_message history[MAX_HISTORY];
 static int history_count = 0;
@@ -246,6 +342,7 @@ bool ai_init(const char *model_path) {
     ctx_params.n_batch = 512;         // Safe default logical batch size
     ctx_params.n_threads = 4;         // Default CPU threads for inference
     ctx_params.n_threads_batch = 4;   // Default CPU threads for batch evaluation
+    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 
     ctx = llama_init_from_model(model, ctx_params);
     if (ctx == NULL) {
@@ -337,8 +434,8 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
 
                             char file_line[256];
                             int lines_read = 0;
-                            // Load up to 150 lines (full file content for mentioned file)
-                            while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 150 && len < buf_max - 512) {
+                            // Load up to 1000 lines (full file content for mentioned file)
+                            while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 1000 && len < buf_max - 512) {
                                 char sanitized_line[512];
                                 sanitize_context_text(sanitized_line, file_line, sizeof(sanitized_line));
                                 strncat(context_buf, "    ", buf_max - len - 1);
@@ -406,7 +503,7 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
 
                             char file_line[256];
                             int lines_read = 0;
-                            while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 150 && len < buf_max - 512) {
+                            while (fgets(file_line, sizeof(file_line), f) != NULL && lines_read < 1000 && len < buf_max - 512) {
                                 char sanitized_line[512];
                                 sanitize_context_text(sanitized_line, file_line, sizeof(sanitized_line));
                                 strncat(context_buf, "    ", buf_max - len - 1);
@@ -477,36 +574,26 @@ void ai_query(const char *prompt) {
         strcpy(cwd, "unknown");
     }
 
-    // Allocate system prompt on heap
-    char *sys_prompt = malloc(8192);
+    const char * os_name =
+#ifdef _WIN32
+        "Windows";
+#else
+        "Linux";
+#endif
+
+    char * sys_prompt = load_system_prompt(os_name, cwd);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\ncshell: out of memory allocating system prompt\n");
         return;
     }
 
-    snprintf(sys_prompt, 8192,
-             "You are a helpful CShell AI assistant. You are running on %s. "
-             "Current directory: %s.\n\n"
-             "You have access to the following built-in shell commands:\n"
-             "- cd [dir]: change current working directory\n"
-             "- ls: list directory contents\n"
-             "- cat [file]: print file contents\n"
-             "- head [file]: print first 10 lines of a file\n"
-             "- query [pattern] [file]: search for a pattern in a file (grep-like)\n"
-             "- echo [text]: print text\n"
-             "- help: print help menu\n"
-             "- exit: exit cshell\n"
-             "You can also run any standard OS executables/commands available on the system PATH.\n\n"
-             "Formatting Rules:\n"
-             "- To run a command, reply EXACTLY in the format: COMMAND: <exact_command> (with no quotes, explanations, or formatting).\n"
-             "- To answer the user directly (when no command is needed, or after you have completed running commands), "
-             "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Just write your final response directly to the user.",
-#ifdef _WIN32
-             "Windows",
-#else
-             "Linux",
-#endif
-             cwd);
+    // Reset prompt cache and KV cache if history is empty
+    if (history_count == 0) {
+        llama_memory_clear(llama_get_memory(ctx), true);
+        free(cached_tokens);
+        cached_tokens = NULL;
+        cached_tokens_count = 0;
+    }
 
     // Initialize or update index 0 system prompt in history
     if (history_count == 0) {
@@ -518,11 +605,12 @@ void ai_query(const char *prompt) {
     free(sys_prompt);
 
     // Prepare user prompt with appended directory context
-    char *user_message_buf = malloc(32768);
+    size_t user_buf_size = 262144; // 256KB
+    char *user_message_buf = malloc(user_buf_size);
     if (user_message_buf != NULL) {
-        snprintf(user_message_buf, 32768, 
+        snprintf(user_message_buf, user_buf_size, 
                  "User Request:\n%s\n\n", prompt);
-        append_directory_context(user_message_buf, 32768, prompt);
+        append_directory_context(user_message_buf, user_buf_size, prompt);
 
         // Sanitize the user message to prevent special token parsing issues
         char *sanitized_user_msg = malloc(strlen(user_message_buf) * 2 + 1);
@@ -538,16 +626,12 @@ void ai_query(const char *prompt) {
         add_history_message("user", prompt);
     }
 
-    // Clear KV cache at the start of a fresh session
-    llama_memory_clear(llama_get_memory(ctx), true);
-
     // ReAct Agent Loop
     bool continue_agent_loop = true;
     int loop_iterations = 0;
     char executed_cmds[5][256];
     int executed_cmds_count = 0;
 
-    int32_t prev_len = 0;
     int32_t total_tokens_evaluated = 0;
 
     while (continue_agent_loop && loop_iterations < 5) {
@@ -556,9 +640,11 @@ void ai_query(const char *prompt) {
         int32_t prev_history_count = history_count;
         prune_history_if_needed();
         if (history_count != prev_history_count) {
-            // Context was pruned, clear KV cache and reset positions
+            // Context was pruned, clear KV cache and reset cached tokens
             llama_memory_clear(llama_get_memory(ctx), true);
-            prev_len = 0;
+            free(cached_tokens);
+            cached_tokens = NULL;
+            cached_tokens_count = 0;
             total_tokens_evaluated = 0;
         }
 
@@ -614,56 +700,62 @@ void ai_query(const char *prompt) {
             }
         }
 
-        if (new_len < prev_len) {
-            llama_memory_clear(llama_get_memory(ctx), true);
-            prev_len = 0;
-            total_tokens_evaluated = 0;
-        }
-
-        // 2. Tokenize prompt suffix
-        const char * prompt_chunk = formatted_prompt + prev_len;
-        int32_t prompt_chunk_len = new_len - prev_len;
-        bool is_first = (prev_len == 0);
-
-        int32_t n_tokens_max = prompt_chunk_len + 16;
+        // 2. Tokenize the entire formatted prompt
+        int32_t n_tokens_max = new_len + 16;
         llama_token * tokens = malloc(n_tokens_max * sizeof(llama_token));
         if (tokens == NULL) {
             free(formatted_prompt);
             break;
         }
 
-        int32_t n_tokens = llama_tokenize(vocab, prompt_chunk, prompt_chunk_len, tokens, n_tokens_max, is_first, true);
+        int32_t n_tokens = llama_tokenize(vocab, formatted_prompt, new_len, tokens, n_tokens_max, true, true);
         if (n_tokens < 0) {
             free(tokens);
             n_tokens_max = -n_tokens;
             tokens = malloc(n_tokens_max * sizeof(llama_token));
-            n_tokens = llama_tokenize(vocab, prompt_chunk, prompt_chunk_len, tokens, n_tokens_max, is_first, true);
+            n_tokens = llama_tokenize(vocab, formatted_prompt, new_len, tokens, n_tokens_max, true, true);
             if (n_tokens < 0) {
-                fprintf(stderr, "\ncshell: failed to tokenize prompt chunk\n");
+                fprintf(stderr, "\ncshell: failed to tokenize prompt\n");
                 free(formatted_prompt);
                 break;
             }
         }
         free(formatted_prompt);
 
-        // 3. Decode new prompt tokens in chunks of n_batch
+        // 3. Find common prefix (prompt caching)
+        int32_t n_past = 0;
+        while (n_past < cached_tokens_count && n_past < n_tokens && cached_tokens[n_past] == tokens[n_past]) {
+            n_past++;
+        }
+
+        if (n_past < cached_tokens_count) {
+            llama_memory_seq_rm(llama_get_memory(ctx), 0, n_past, -1);
+        }
+
+        // We must re-evaluate the last token if everything matched, to generate its logits
+        if (n_past == n_tokens && n_past > 0) {
+            n_past--;
+            llama_memory_seq_rm(llama_get_memory(ctx), 0, n_past, -1);
+        }
+
+        // 4. Decode new tokens in chunks of n_batch
         int32_t n_batch_sz = 512;
         int32_t decoded = 0;
         bool decode_failed = false;
 
-        while (decoded < n_tokens) {
-            int32_t batch_size = n_tokens - decoded;
+        while (decoded < n_tokens - n_past) {
+            int32_t batch_size = (n_tokens - n_past) - decoded;
             if (batch_size > n_batch_sz) {
                 batch_size = n_batch_sz;
             }
 
             llama_batch batch = llama_batch_init(batch_size, 0, 1);
             for (int32_t i = 0; i < batch_size; i++) {
-                batch.token[i] = tokens[decoded + i];
-                batch.pos[i] = total_tokens_evaluated + decoded + i;
+                batch.token[i] = tokens[n_past + decoded + i];
+                batch.pos[i] = n_past + decoded + i;
                 batch.n_seq_id[i] = 1;
                 batch.seq_id[i][0] = 0;
-                batch.logits[i] = (decoded + i == n_tokens - 1) ? 1 : 0;
+                batch.logits[i] = (n_past + decoded + i == n_tokens - 1) ? 1 : 0;
             }
             batch.n_tokens = batch_size;
 
@@ -676,13 +768,18 @@ void ai_query(const char *prompt) {
             llama_batch_free(batch);
             decoded += batch_size;
         }
-        free(tokens);
 
         if (decode_failed) {
+            free(tokens);
             break;
         }
 
-        total_tokens_evaluated += n_tokens;
+        // Update cache
+        free(cached_tokens);
+        cached_tokens = tokens; // transfer ownership
+        cached_tokens_count = n_tokens;
+
+        total_tokens_evaluated = n_tokens;
 
         // 4. Initialize sampler chain
         struct llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
@@ -782,7 +879,20 @@ void ai_query(const char *prompt) {
                 cmd_len--;
             }
 
-            if (strlen(cmd) > 0) {
+            bool is_none = false;
+#ifdef _WIN32
+            if (stricmp(cmd, "none") == 0 || strlen(cmd) == 0) {
+#else
+            if (strcasecmp(cmd, "none") == 0 || strlen(cmd) == 0) {
+#endif
+                is_none = true;
+            }
+
+            if (is_none) {
+                // Guide the model back to direct response
+                add_history_message("assistant", response);
+                add_history_message("user", "Observation: No command executed. Please provide your direct response/answer to the user now.");
+            } else if (strlen(cmd) > 0) {
                 bool already_run = false;
                 for (int i = 0; i < executed_cmds_count; i++) {
                     if (strcmp(executed_cmds[i], cmd) == 0) {
@@ -840,12 +950,6 @@ void ai_query(const char *prompt) {
                 // Add the assistant response first
                 add_history_message("assistant", response);
 
-                // Compute prev_len now, representing what has been evaluated so far (up to the assistant response)
-                prev_len = llama_chat_apply_template(tmpl, history, history_count, false, NULL, 0);
-                if (prev_len < 0) {
-                    prev_len = apply_chatml_template_fallback(history, history_count, false, NULL, 0);
-                }
-
                 // Now add the observation to the history. It will be decoded on the next loop iteration.
                 if (cmd_out != NULL) {
                     if (!already_run && run_cmd) {
@@ -880,6 +984,9 @@ void ai_query(const char *prompt) {
 
 void ai_cleanup(void) {
     clear_history();
+    free(cached_tokens);
+    cached_tokens = NULL;
+    cached_tokens_count = 0;
     if (ctx != NULL) {
         llama_free(ctx);
         ctx = NULL;
