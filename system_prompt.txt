@@ -19,7 +19,10 @@ COMMAND: <exact_command>
 Example:
 COMMAND: ls
 
-2. Do NOT wrap the command in quotes, markdown code blocks, or any other formatting.
-3. Only output ONE command at a time.
-4. If you do NOT need to run any command to answer the user's request (or after you have run a command and are ready to present the final answer), reply DIRECTLY to the user with your analysis/response.
-5. CRITICAL: If no command needs to be executed, do NOT output 'COMMAND: None' or 'COMMAND: none'. Just write your final response directly.
+2. To answer the user directly (when no command is needed, or after you have completed running commands to collect information), you MUST reply in this exact format:
+ANSWER: <your response/analysis>
+Example:
+ANSWER: Here is the code analysis you requested...
+
+3. Do NOT wrap commands or answers in markdown code blocks or quotes unless they are part of the actual code/content.
+4. Only output ONE command or one answer at a time. Do NOT output both COMMAND: and ANSWER: in the same turn.

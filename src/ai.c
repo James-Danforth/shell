@@ -159,26 +159,32 @@ static int estimate_history_tokens(void) {
 }
 
 static void prune_history_if_needed(void) {
-    if (estimate_history_tokens() < 1500) {
+    if (estimate_history_tokens() < 14000) {
         return;
     }
     if (history_count > 6) {
+        // Discard 4 intermediate turns starting at index 2 (first assistant command and user observation)
+        int discard_start = 2;
         int discard_count = 4;
-        for (int i = 1; i <= discard_count; i++) {
-            free((void*)history[i].role);
-            free((void*)history[i].content);
-        }
-        for (int i = 1 + discard_count; i < history_count; i++) {
-            history[i - discard_count] = history[i];
-        }
-        history_count -= discard_count;
 
-        for (int i = history_count; i > 1; i--) {
-            history[i] = history[i - 1];
+        if (history_count >= discard_start + discard_count) {
+            for (int i = 0; i < discard_count; i++) {
+                free((void*)history[discard_start + i].role);
+                free((void*)history[discard_start + i].content);
+            }
+            for (int i = discard_start + discard_count; i < history_count; i++) {
+                history[i - discard_count] = history[i];
+            }
+            history_count -= discard_count;
+
+            // Insert system note at index discard_start (after system and original user prompt)
+            for (int i = history_count; i > discard_start; i--) {
+                history[i] = history[i - 1];
+            }
+            history[discard_start].role = strdup("system");
+            history[discard_start].content = strdup("[System Note: Older intermediate tool execution logs have been pruned to fit context window.]");
+            history_count++;
         }
-        history[1].role = strdup("system");
-        history[1].content = strdup("[System Note: Older conversation turns have been pruned to fit within the local context window.]");
-        history_count++;
     }
 }
 
@@ -823,10 +829,14 @@ void ai_query(const char *prompt) {
                     response[response_len] = '\0';
                 }
 
-                if (!checked_prefix && response_len >= 8) {
+                if (!checked_prefix && (response_len >= 8 || (response_len >= 7 && strncmp(response, "ANSWER:", 7) == 0))) {
                     checked_prefix = true;
                     if (strncmp(response, "COMMAND:", 8) == 0) {
                         is_command = true;
+                    } else if (strncmp(response, "ANSWER:", 7) == 0) {
+                        is_command = false;
+                        printf("%s", response + 7);
+                        fflush(stdout);
                     } else {
                         printf("%s", response);
                         fflush(stdout);

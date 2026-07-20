@@ -43,6 +43,7 @@ static void print_prompt(void) {
 }
 
 int main(int argc, char **argv) {
+    setbuf(stdout, NULL);
     FILE *input = stdin;
     bool interactive = true;
 
