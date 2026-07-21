@@ -24,6 +24,18 @@
 static char gemini_api_key[256] = "";
 static char gemini_model_name[128] = "gemini-1.5-flash";
 
+static const char * get_temp_dir(void) {
+    const char * tmp = getenv("TEMP");
+    if (!tmp) tmp = getenv("TMP");
+    if (!tmp) tmp = getenv("TMPDIR");
+#ifdef _WIN32
+    if (!tmp) tmp = ".";
+#else
+    if (!tmp) tmp = "/tmp";
+#endif
+    return tmp;
+}
+
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
     size_t len_placeholder = strlen(placeholder);
@@ -218,7 +230,10 @@ static char *capture_ishell_command(const char *cmd) {
     int stdout_fd = dup(1);
     if (stdout_fd < 0) return NULL;
 
-    FILE *temp_f = fopen("ishell_temp_out.txt", "w");
+    char temp_path[PATH_MAX];
+    snprintf(temp_path, sizeof(temp_path), "%s/ishell_temp_out.txt", get_temp_dir());
+
+    FILE *temp_f = fopen(temp_path, "w");
     if (temp_f == NULL) {
         close(stdout_fd);
         return NULL;
@@ -241,7 +256,7 @@ static char *capture_ishell_command(const char *cmd) {
     dup2(stdout_fd, 1);
     close(stdout_fd);
 
-    FILE *read_f = fopen("ishell_temp_out.txt", "r");
+    FILE *read_f = fopen(temp_path, "r");
     if (read_f == NULL) {
         return NULL;
     }
@@ -273,7 +288,7 @@ static char *capture_ishell_command(const char *cmd) {
         }
     }
     fclose(read_f);
-    remove("ishell_temp_out.txt");
+    remove(temp_path);
 
     return out_buf;
 }
@@ -745,7 +760,12 @@ void ai_query(const char *prompt) {
         loop_iterations++;
         prune_history_if_needed();
 
-        FILE *f = fopen("temp_payload.json", "w");
+        char payload_path[PATH_MAX];
+        char response_path[PATH_MAX];
+        snprintf(payload_path, sizeof(payload_path), "%s/ish_payload.json", get_temp_dir());
+        snprintf(response_path, sizeof(response_path), "%s/ish_response.json", get_temp_dir());
+
+        FILE *f = fopen(payload_path, "w");
         if (f == NULL) {
             fprintf(stderr, "\nishell: failed to create payload file\n");
             break;
@@ -805,23 +825,23 @@ void ai_query(const char *prompt) {
         fprintf(f, "}\n");
         fclose(f);
 
-        char curl_cmd[2048];
+        char curl_cmd[4096];
         snprintf(curl_cmd, sizeof(curl_cmd),
                  "curl -s -X POST \"https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s\" "
                  "-H \"Content-Type: application/json\" "
-                 "-d @temp_payload.json > temp_response.json",
-                 gemini_model_name, gemini_api_key);
+                 "-d @\"%s\" > \"%s\"",
+                 gemini_model_name, gemini_api_key, payload_path, response_path);
 
         int curl_status = system(curl_cmd);
-        remove("temp_payload.json");
+        remove(payload_path);
 
         if (curl_status != 0) {
             fprintf(stderr, "\nishell: curl command failed or was not found. Please ensure curl is on your PATH.\n");
-            remove("temp_response.json");
+            remove(response_path);
             break;
         }
 
-        FILE *rf = fopen("temp_response.json", "r");
+        FILE *rf = fopen(response_path, "r");
         if (rf == NULL) {
             fprintf(stderr, "\nishell: failed to read API response\n");
             break;
@@ -835,7 +855,7 @@ void ai_query(const char *prompt) {
             json_res[read_bytes] = '\0';
         }
         fclose(rf);
-        remove("temp_response.json");
+        remove(response_path);
 
         if (json_res == NULL) {
             fprintf(stderr, "\nishell: out of memory reading response\n");
