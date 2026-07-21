@@ -121,6 +121,9 @@ static int func_lines_count = 0;
 static char *expand_variables(const char *line);
 static int execute_line(char *line, bool interactive, bool *ai_loaded);
 static char *execute_and_capture(const char *cmd);
+static const char *get_temp_dir(void);
+static int get_pid(void);
+static bool parse_func_start(const char *line, char *func_name_out);
 
 static void set_shell_var_type(const char *name, enum var_type type) {
     for (int i = 0; i < shell_var_count; i++) {
@@ -563,6 +566,36 @@ static struct shell_func *get_shell_func(const char *name) {
 
 static bool is_shell_func(const char *name) {
     return get_shell_func(name) != NULL;
+}
+
+static bool parse_func_start(const char *line, char *func_name_out) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    int len = 0;
+    while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') {
+        if (len < 127) {
+            func_name_out[len++] = *p;
+        }
+        p++;
+    }
+    func_name_out[len] = '\0';
+    if (len == 0) return false;
+    
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '(') return false;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ')') return false;
+    p++;
+    
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '{') {
+        return true;
+    }
+    if (*p == '\0') {
+        return true;
+    }
+    return false;
 }
 
 static char *execute_and_capture(const char *cmd) {
