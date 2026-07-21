@@ -77,36 +77,539 @@ static void print_prompt(void) {
     fflush(stdout);
 }
 
-struct shell_var {
-    char *name;
+#include <stdbool.h>
+
+enum var_type {
+    VAR_SCALAR,
+    VAR_ARRAY,
+    VAR_DICT
+};
+
+struct sub_var {
+    char *key;
     char *value;
 };
+
+struct shell_var {
+    char *name;
+    enum var_type type;
+    char *value; // For scalar or cached formatted representation of ARRAY/DICT
+    struct sub_var *elements; // Dynamic array for ARRAY and DICT
+    int element_count;
+    int element_capacity;
+};
+
 #define MAX_VARS 100
 static struct shell_var shell_vars[MAX_VARS];
 static int shell_var_count = 0;
+
+struct shell_func {
+    char *name;
+    char **lines;
+    int line_count;
+};
+#define MAX_FUNCS 50
+static struct shell_func shell_funcs[MAX_FUNCS];
+static int shell_func_count = 0;
+
+static char func_name_being_defined[128] = "";
+static bool collecting_func = false;
+static char *func_lines[MAX_LOOP_LINES];
+static int func_lines_count = 0;
+
+// Forward declarations
+static char *expand_variables(const char *line);
+static int execute_line(char *line, bool interactive, bool *ai_loaded);
+static char *execute_and_capture(const char *cmd);
+
+static void set_shell_var_type(const char *name, enum var_type type) {
+    for (int i = 0; i < shell_var_count; i++) {
+        if (strcmp(shell_vars[i].name, name) == 0) {
+            free(shell_vars[i].value);
+            shell_vars[i].value = NULL;
+            for (int j = 0; j < shell_vars[i].element_count; j++) {
+                free(shell_vars[i].elements[j].key);
+                free(shell_vars[i].elements[j].value);
+            }
+            free(shell_vars[i].elements);
+            shell_vars[i].elements = NULL;
+            shell_vars[i].element_count = 0;
+            shell_vars[i].element_capacity = 0;
+            shell_vars[i].type = type;
+            return;
+        }
+    }
+    if (shell_var_count < MAX_VARS) {
+        shell_vars[shell_var_count].name = strdup(name);
+        shell_vars[shell_var_count].type = type;
+        shell_vars[shell_var_count].value = NULL;
+        shell_vars[shell_var_count].elements = NULL;
+        shell_vars[shell_var_count].element_count = 0;
+        shell_vars[shell_var_count].element_capacity = 0;
+        shell_var_count++;
+    }
+}
+
+static void set_shell_var_element(const char *name, const char *key, const char *value) {
+    int var_idx = -1;
+    for (int i = 0; i < shell_var_count; i++) {
+        if (strcmp(shell_vars[i].name, name) == 0) {
+            var_idx = i;
+            break;
+        }
+    }
+    if (var_idx == -1) {
+        bool is_num = true;
+        for (int i = 0; key[i] != '\0'; i++) {
+            if (key[i] < '0' || key[i] > '9') is_num = false;
+        }
+        set_shell_var_type(name, is_num ? VAR_ARRAY : VAR_DICT);
+        var_idx = shell_var_count - 1;
+    }
+    
+    struct shell_var *v = &shell_vars[var_idx];
+    
+    // Invalidate cached value
+    free(v->value);
+    v->value = NULL;
+
+    for (int j = 0; j < v->element_count; j++) {
+        if (strcmp(v->elements[j].key, key) == 0) {
+            free(v->elements[j].value);
+            v->elements[j].value = strdup(value);
+            return;
+        }
+    }
+    
+    if (v->element_count >= v->element_capacity) {
+        v->element_capacity = v->element_capacity == 0 ? 8 : v->element_capacity * 2;
+        v->elements = realloc(v->elements, v->element_capacity * sizeof(struct sub_var));
+    }
+    v->elements[v->element_count].key = strdup(key);
+    v->elements[v->element_count].value = strdup(value);
+    v->element_count++;
+}
 
 static void set_shell_var(const char *name, const char *value) {
     for (int i = 0; i < shell_var_count; i++) {
         if (strcmp(shell_vars[i].name, name) == 0) {
             free(shell_vars[i].value);
+            for (int j = 0; j < shell_vars[i].element_count; j++) {
+                free(shell_vars[i].elements[j].key);
+                free(shell_vars[i].elements[j].value);
+            }
+            free(shell_vars[i].elements);
+            shell_vars[i].elements = NULL;
+            shell_vars[i].element_count = 0;
+            shell_vars[i].element_capacity = 0;
+            shell_vars[i].type = VAR_SCALAR;
             shell_vars[i].value = strdup(value);
             return;
         }
     }
     if (shell_var_count < MAX_VARS) {
         shell_vars[shell_var_count].name = strdup(name);
+        shell_vars[shell_var_count].type = VAR_SCALAR;
         shell_vars[shell_var_count].value = strdup(value);
+        shell_vars[shell_var_count].elements = NULL;
+        shell_vars[shell_var_count].element_count = 0;
+        shell_vars[shell_var_count].element_capacity = 0;
         shell_var_count++;
     }
+}
+
+static const char *get_shell_var_element(const char *name, const char *key) {
+    for (int i = 0; i < shell_var_count; i++) {
+        if (strcmp(shell_vars[i].name, name) == 0) {
+            if (shell_vars[i].type == VAR_SCALAR) {
+                return shell_vars[i].value;
+            }
+            for (int j = 0; j < shell_vars[i].element_count; j++) {
+                if (strcmp(shell_vars[i].elements[j].key, key) == 0) {
+                    return shell_vars[i].elements[j].value;
+                }
+            }
+            return ""; // Sparse array/missing key default
+        }
+    }
+    return NULL;
+}
+
+static char *format_var_all(struct shell_var *v) {
+    if (v->type == VAR_SCALAR) {
+        return strdup(v->value ? v->value : "");
+    }
+    
+    size_t cap = 256;
+    char *res = malloc(cap);
+    res[0] = '\0';
+    size_t len = 0;
+    
+    if (v->type == VAR_ARRAY) {
+        // Sort elements numerically by key
+        for (int i = 0; i < v->element_count - 1; i++) {
+            for (int j = i + 1; j < v->element_count; j++) {
+                if (atoi(v->elements[i].key) > atoi(v->elements[j].key)) {
+                    struct sub_var tmp = v->elements[i];
+                    v->elements[i] = v->elements[j];
+                    v->elements[j] = tmp;
+                }
+            }
+        }
+        
+        for (int i = 0; i < v->element_count; i++) {
+            size_t val_len = strlen(v->elements[i].value);
+            if (len + val_len + 2 >= cap) {
+                cap = len + val_len + 256;
+                res = realloc(res, cap);
+            }
+            if (len > 0) {
+                res[len++] = ' ';
+            }
+            strcpy(res + len, v->elements[i].value);
+            len += val_len;
+        }
+    } else if (v->type == VAR_DICT) {
+        for (int i = 0; i < v->element_count; i++) {
+            size_t pair_len = strlen(v->elements[i].key) + 1 + strlen(v->elements[i].value);
+            if (len + pair_len + 2 >= cap) {
+                cap = len + pair_len + 256;
+                res = realloc(res, cap);
+            }
+            if (len > 0) {
+                res[len++] = ' ';
+            }
+            sprintf(res + len, "%s=%s", v->elements[i].key, v->elements[i].value);
+            len += pair_len;
+        }
+    }
+    res[len] = '\0';
+    return res;
 }
 
 static const char *get_shell_var(const char *name) {
     for (int i = 0; i < shell_var_count; i++) {
         if (strcmp(shell_vars[i].name, name) == 0) {
+            if (shell_vars[i].type == VAR_SCALAR) {
+                return shell_vars[i].value;
+            }
+            free(shell_vars[i].value);
+            shell_vars[i].value = format_var_all(&shell_vars[i]);
             return shell_vars[i].value;
         }
     }
     return getenv(name);
+}
+
+static void parse_array_literal(const char *name, const char *rhs) {
+    set_shell_var_type(name, VAR_ARRAY);
+    const char *p = rhs;
+    while (*p == ' ' || *p == '\t' || *p == '[') p++;
+    int index = 0;
+    while (*p != '\0' && *p != ']') {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (*p == ']' || *p == '\0') break;
+        char val_buf[4096];
+        int val_len = 0;
+        bool in_q = false;
+        char q_char = '\0';
+        while (*p != '\0') {
+            if (!in_q && (*p == '"' || *p == '\'')) {
+                in_q = true;
+                q_char = *p;
+                p++;
+                continue;
+            }
+            if (in_q && *p == q_char) {
+                in_q = false;
+                p++;
+                break;
+            }
+            if (!in_q && (*p == ',' || *p == ']')) {
+                break;
+            }
+            if (val_len < sizeof(val_buf) - 1) {
+                val_buf[val_len++] = *p;
+            }
+            p++;
+        }
+        val_buf[val_len] = '\0';
+        
+        char *trimmed_val = val_buf;
+        while (*trimmed_val == ' ' || *trimmed_val == '\t') trimmed_val++;
+        int tv_len = (int)strlen(trimmed_val);
+        while (tv_len > 0 && (trimmed_val[tv_len - 1] == ' ' || trimmed_val[tv_len - 1] == '\t')) {
+            trimmed_val[--tv_len] = '\0';
+        }
+        
+        char idx_str[16];
+        snprintf(idx_str, sizeof(idx_str), "%d", index++);
+        set_shell_var_element(name, idx_str, trimmed_val);
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == ',') p++;
+    }
+}
+
+static void parse_dict_literal(const char *name, const char *rhs) {
+    set_shell_var_type(name, VAR_DICT);
+    const char *p = rhs;
+    while (*p == ' ' || *p == '\t' || *p == '{') p++;
+    while (*p != '\0' && *p != '}') {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (*p == '}' || *p == '\0') break;
+        
+        char key_buf[256];
+        int key_len = 0;
+        bool in_q = false;
+        char q_char = '\0';
+        while (*p != '\0') {
+            if (!in_q && (*p == '"' || *p == '\'')) {
+                in_q = true;
+                q_char = *p;
+                p++;
+                continue;
+            }
+            if (in_q && *p == q_char) {
+                in_q = false;
+                p++;
+                break;
+            }
+            if (!in_q && *p == ':') {
+                break;
+            }
+            if (key_len < sizeof(key_buf) - 1) {
+                key_buf[key_len++] = *p;
+            }
+            p++;
+        }
+        key_buf[key_len] = '\0';
+        
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == ':') p++;
+        while (*p == ' ' || *p == '\t') p++;
+        
+        char val_buf[4096];
+        int val_len = 0;
+        in_q = false;
+        q_char = '\0';
+        while (*p != '\0') {
+            if (!in_q && (*p == '"' || *p == '\'')) {
+                in_q = true;
+                q_char = *p;
+                p++;
+                continue;
+            }
+            if (in_q && *p == q_char) {
+                in_q = false;
+                p++;
+                break;
+            }
+            if (!in_q && (*p == ',' || *p == '}')) {
+                break;
+            }
+            if (val_len < sizeof(val_buf) - 1) {
+                val_buf[val_len++] = *p;
+            }
+            p++;
+        }
+        val_buf[val_len] = '\0';
+        
+        char *trimmed_key = key_buf;
+        while (*trimmed_key == ' ' || *trimmed_key == '\t') trimmed_key++;
+        int tk_len = (int)strlen(trimmed_key);
+        while (tk_len > 0 && (trimmed_key[tk_len - 1] == ' ' || trimmed_key[tk_len - 1] == '\t')) {
+            trimmed_key[--tk_len] = '\0';
+        }
+        
+        char *trimmed_val = val_buf;
+        while (*trimmed_val == ' ' || *trimmed_val == '\t') trimmed_val++;
+        int tv_len = (int)strlen(trimmed_val);
+        while (tv_len > 0 && (trimmed_val[tv_len - 1] == ' ' || trimmed_val[tv_len - 1] == '\t')) {
+            trimmed_val[--tv_len] = '\0';
+        }
+        
+        set_shell_var_element(name, trimmed_key, trimmed_val);
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == ',') p++;
+    }
+}
+
+static bool parse_lhs(const char *lhs_raw, char *var_name_out, char *key_out) {
+    const char *p = lhs_raw;
+    while (*p == ' ' || *p == '\t') p++;
+    int var_len = 0;
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_')) {
+        return false;
+    }
+    while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') {
+        if (var_len < 127) {
+            var_name_out[var_len++] = *p;
+        }
+        p++;
+    }
+    var_name_out[var_len] = '\0';
+    
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '[') {
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+        int key_len = 0;
+        bool in_q = false;
+        char q_char = '\0';
+        while (*p != '\0') {
+            if (!in_q && (*p == '"' || *p == '\'')) {
+                in_q = true;
+                q_char = *p;
+                p++;
+                continue;
+            }
+            if (in_q && *p == q_char) {
+                in_q = false;
+                p++;
+                continue;
+            }
+            if (!in_q && *p == ']') {
+                break;
+            }
+            if (key_len < 127) {
+                key_out[key_len++] = *p;
+            }
+            p++;
+        }
+        key_out[key_len] = '\0';
+        if (*p != ']') return false;
+        p++;
+    } else {
+        key_out[0] = '\0';
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    return (*p == '\0');
+}
+
+static void handle_variable_assignment(const char *lhs, const char *rhs) {
+    char var_name[128];
+    char key_name[128];
+    if (!parse_lhs(lhs, var_name, key_name)) {
+        return;
+    }
+    
+    const char *start = rhs;
+    while (*start == ' ' || *start == '\t') start++;
+    size_t len = strlen(start);
+    while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r' || start[len - 1] == '\n')) {
+        len--;
+    }
+    
+    char *val = malloc(len + 1);
+    strncpy(val, start, len);
+    val[len] = '\0';
+    
+    if (val[0] == '[') {
+        parse_array_literal(var_name, val);
+    } else if (val[0] == '{') {
+        parse_dict_literal(var_name, val);
+    } else {
+        if (len >= 2 && ((val[0] == '"' && val[len - 1] == '"') || (val[0] == '\'' && val[len - 1] == '\''))) {
+            memmove(val, val + 1, len - 2);
+            val[len - 2] = '\0';
+        }
+        char *expanded = expand_variables(val);
+        if (key_name[0] != '\0') {
+            char *expanded_key = expand_variables(key_name);
+            set_shell_var_element(var_name, expanded_key, expanded);
+            free(expanded_key);
+        } else {
+            set_shell_var(var_name, expanded);
+        }
+        free(expanded);
+    }
+    free(val);
+}
+
+static void set_shell_func(const char *name, char **lines, int line_count) {
+    for (int i = 0; i < shell_func_count; i++) {
+        if (strcmp(shell_funcs[i].name, name) == 0) {
+            for (int j = 0; j < shell_funcs[i].line_count; j++) {
+                free(shell_funcs[i].lines[j]);
+            }
+            free(shell_funcs[i].lines);
+            shell_funcs[i].lines = malloc(line_count * sizeof(char *));
+            for (int j = 0; j < line_count; j++) {
+                shell_funcs[i].lines[j] = strdup(lines[j]);
+            }
+            shell_funcs[i].line_count = line_count;
+            return;
+        }
+    }
+    if (shell_func_count < MAX_FUNCS) {
+        shell_funcs[shell_func_count].name = strdup(name);
+        shell_funcs[shell_func_count].lines = malloc(line_count * sizeof(char *));
+        for (int j = 0; j < line_count; j++) {
+            shell_funcs[shell_func_count].lines[j] = strdup(lines[j]);
+        }
+        shell_funcs[shell_func_count].line_count = line_count;
+        shell_func_count++;
+    }
+}
+
+static struct shell_func *get_shell_func(const char *name) {
+    for (int i = 0; i < shell_func_count; i++) {
+        if (strcmp(shell_funcs[i].name, name) == 0) {
+            return &shell_funcs[i];
+        }
+    }
+    return NULL;
+}
+
+static bool is_shell_func(const char *name) {
+    return get_shell_func(name) != NULL;
+}
+
+static char *execute_and_capture(const char *cmd) {
+    char out_path[PATH_MAX];
+    snprintf(out_path, sizeof(out_path), "%s/ish_sub_%d.txt", get_temp_dir(), get_pid());
+    
+    int saved_stdout = dup(1);
+    FILE *outf = fopen(out_path, "w");
+    if (outf != NULL) {
+        dup2(fileno(outf), 1);
+        fclose(outf);
+    }
+    
+    char *cmd_copy = strdup(cmd);
+    bool sub_ai_loaded = false;
+    execute_line(cmd_copy, false, &sub_ai_loaded);
+    free(cmd_copy);
+    
+    if (saved_stdout != -1) {
+        dup2(saved_stdout, 1);
+        close(saved_stdout);
+    }
+    
+    char *captured = NULL;
+    FILE *readf = fopen(out_path, "r");
+    if (readf != NULL) {
+        fseek(readf, 0, SEEK_END);
+        long sz = ftell(readf);
+        fseek(readf, 0, SEEK_SET);
+        captured = malloc(sz + 1);
+        if (captured) {
+            size_t rb = fread(captured, 1, sz, readf);
+            captured[rb] = '\0';
+        }
+        fclose(readf);
+    }
+    remove(out_path);
+    
+    if (captured) {
+        size_t len = strlen(captured);
+        while (len > 0 && (captured[len - 1] == '\n' || captured[len - 1] == '\r')) {
+            captured[--len] = '\0';
+        }
+    } else {
+        captured = strdup("");
+    }
+    return captured;
 }
 
 static char *expand_variables(const char *line) {
@@ -116,7 +619,41 @@ static char *expand_variables(const char *line) {
     size_t dst = 0;
 
     for (size_t src = 0; line[src] != '\0'; ) {
-        if (line[src] == '$') {
+        if (line[src] == '$' && line[src + 1] == '(') {
+            src += 2;
+            int start_idx = src;
+            int depth = 1;
+            while (line[src] != '\0') {
+                if (line[src] == '(') depth++;
+                else if (line[src] == ')') {
+                    depth--;
+                    if (depth == 0) {
+                        break;
+                    }
+                }
+                src++;
+            }
+            int cmd_len = src - start_idx;
+            char *cmd = malloc(cmd_len + 1);
+            strncpy(cmd, line + start_idx, cmd_len);
+            cmd[cmd_len] = '\0';
+            if (line[src] == ')') {
+                src++;
+            }
+            
+            char *captured = execute_and_capture(cmd);
+            free(cmd);
+            if (captured) {
+                size_t cap_len = strlen(captured);
+                if (dst + cap_len >= capacity - 1) {
+                    capacity = dst + cap_len + 256;
+                    result = realloc(result, capacity);
+                }
+                strcpy(result + dst, captured);
+                dst += cap_len;
+                free(captured);
+            }
+        } else if (line[src] == '$') {
             src++;
             bool braces = false;
             if (line[src] == '{') {
@@ -126,24 +663,83 @@ static char *expand_variables(const char *line) {
 
             char var_name[128];
             size_t name_len = 0;
-            while (line[src] != '\0' && name_len < sizeof(var_name) - 1) {
-                char c = line[src];
-                if (braces) {
-                    if (c == '}') {
-                        src++; // consume '}'
-                        break;
-                    }
-                } else {
-                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                        break;
-                    }
+            if (line[src] == '?' || line[src] == '#') {
+                var_name[name_len++] = line[src++];
+                if (braces && line[src] == '}') {
+                    src++;
                 }
-                var_name[name_len++] = c;
-                src++;
+            } else {
+                while (line[src] != '\0' && name_len < sizeof(var_name) - 1) {
+                    char c = line[src];
+                    if (braces) {
+                        if (c == '}') {
+                            src++;
+                            break;
+                        }
+                    } else {
+                        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+                            break;
+                        }
+                    }
+                    var_name[name_len++] = c;
+                    src++;
+                }
             }
             var_name[name_len] = '\0';
 
-            const char *val = get_shell_var(var_name);
+            char key_buf[128] = "";
+            bool has_key = false;
+            if (line[src] == '[') {
+                src++;
+                int key_len = 0;
+                bool in_q = false;
+                char q_char = '\0';
+                while (line[src] != '\0' && key_len < sizeof(key_buf) - 1) {
+                    char c = line[src];
+                    if (!in_q && (c == '"' || c == '\'')) {
+                        in_q = true;
+                        q_char = c;
+                        src++;
+                        continue;
+                    }
+                    if (in_q && c == q_char) {
+                        in_q = false;
+                        src++;
+                        continue;
+                    }
+                    if (!in_q && c == ']') {
+                        src++;
+                        has_key = true;
+                        break;
+                    }
+                    key_buf[key_len++] = c;
+                    src++;
+                }
+                key_buf[key_len] = '\0';
+            }
+
+            char *expanded_key = NULL;
+            if (has_key) {
+                expanded_key = expand_variables(key_buf);
+            }
+
+            const char *val = NULL;
+            char *allocated_val = NULL;
+            if (has_key && expanded_key) {
+                val = get_shell_var_element(var_name, expanded_key);
+            } else {
+                for (int i = 0; i < shell_var_count; i++) {
+                    if (strcmp(shell_vars[i].name, var_name) == 0) {
+                        allocated_val = format_var_all(&shell_vars[i]);
+                        val = allocated_val;
+                        break;
+                    }
+                }
+                if (!val) {
+                    val = getenv(var_name);
+                }
+            }
+
             if (val != NULL) {
                 size_t val_len = strlen(val);
                 if (dst + val_len >= capacity - 1) {
@@ -152,6 +748,12 @@ static char *expand_variables(const char *line) {
                 }
                 strcpy(result + dst, val);
                 dst += val_len;
+            }
+            if (allocated_val) {
+                free(allocated_val);
+            }
+            if (expanded_key) {
+                free(expanded_key);
             }
         } else {
             if (dst >= capacity - 1) {
@@ -165,27 +767,62 @@ static char *expand_variables(const char *line) {
     return result;
 }
 
-static void handle_variable_assignment(const char *name, const char *raw_value) {
-    const char *start = raw_value;
-    while (*start == ' ' || *start == '\t') start++;
-    size_t len = strlen(start);
-    while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r' || start[len - 1] == '\n')) {
-        len--;
+static int execute_shell_func(const char *name, char **argv, int argc, bool interactive, bool *ai_loaded) {
+    struct shell_func *f = get_shell_func(name);
+    if (!f) return EXIT_FAILURE;
+    
+    int old_argc = 0;
+    const char *old_argc_val = get_shell_var("#");
+    if (old_argc_val) {
+        old_argc = atoi(old_argc_val);
+    }
+    char *old_args[100];
+    for (int i = 1; i <= old_argc && i < 100; i++) {
+        char name_buf[16];
+        snprintf(name_buf, sizeof(name_buf), "%d", i);
+        const char *val = get_shell_var(name_buf);
+        old_args[i] = val ? strdup(val) : NULL;
     }
     
-    char *val = malloc(len + 1);
-    strncpy(val, start, len);
-    val[len] = '\0';
-    
-    if (len >= 2 && ((val[0] == '"' && val[len - 1] == '"') || (val[0] == '\'' && val[len - 1] == '\''))) {
-        memmove(val, val + 1, len - 2);
-        val[len - 2] = '\0';
+    char num_buf[16];
+    snprintf(num_buf, sizeof(num_buf), "%d", argc - 1);
+    set_shell_var("#", num_buf);
+    for (int i = 1; i < argc && i < 100; i++) {
+        snprintf(num_buf, sizeof(num_buf), "%d", i);
+        set_shell_var(num_buf, argv[i]);
+    }
+    for (int i = argc; i <= old_argc && i < 100; i++) {
+        snprintf(num_buf, sizeof(num_buf), "%d", i);
+        set_shell_var(num_buf, "");
     }
     
-    char *expanded = expand_variables(val);
-    set_shell_var(name, expanded);
-    free(expanded);
-    free(val);
+    int status = EXIT_SUCCESS;
+    for (int j = 0; j < f->line_count; j++) {
+        char *line_copy = strdup(f->lines[j]);
+        status = execute_line(line_copy, interactive, ai_loaded);
+        free(line_copy);
+        if (status == -999) {
+            break;
+        }
+    }
+    
+    snprintf(num_buf, sizeof(num_buf), "%d", old_argc);
+    set_shell_var("#", num_buf);
+    for (int i = 1; i <= old_argc && i < 100; i++) {
+        snprintf(num_buf, sizeof(num_buf), "%d", i);
+        if (old_args[i]) {
+            set_shell_var(num_buf, old_args[i]);
+            free(old_args[i]);
+        } else {
+            set_shell_var(num_buf, "");
+        }
+    }
+    for (int i = old_argc + 1; i < argc && i < 100; i++) {
+        snprintf(num_buf, sizeof(num_buf), "%d", i);
+        set_shell_var(num_buf, "");
+    }
+    
+    return status;
 }
 
 static bool parse_for_loop_start(const char *line) {
@@ -482,7 +1119,11 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
         char **parsed_argv = parse_input(seg_copy, &parsed_argc);
         
         if (parsed_argv != NULL) {
-            status = execute_command(parsed_argv, parsed_argc);
+            if (is_shell_func(parsed_argv[0])) {
+                status = execute_shell_func(parsed_argv[0], parsed_argv, parsed_argc, interactive, ai_loaded);
+            } else {
+                status = execute_command(parsed_argv, parsed_argc);
+            }
             free_parsed_input(parsed_argv, parsed_argc);
         }
         free(seg_copy);
@@ -622,6 +1263,9 @@ static int execute_line(char *line, bool interactive, bool *ai_loaded) {
             free(segments[i]);
         }
         free(segments);
+        char status_str[16];
+        snprintf(status_str, sizeof(status_str), "%d", status);
+        set_shell_var("?", status_str);
         free(expanded);
         return status;
     }
@@ -634,18 +1278,13 @@ static int execute_line(char *line, bool interactive, bool *ai_loaded) {
     bool is_assignment = false;
     char *eq = strchr(trimmed, '=');
     if (eq != NULL) {
-        char *p = trimmed;
-        if (p < eq && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_')) {
+        *eq = '\0';
+        char var_name[128];
+        char key_name[128];
+        if (parse_lhs(trimmed, var_name, key_name)) {
             is_assignment = true;
-            p++;
-            while (p < eq) {
-                if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) {
-                    is_assignment = false;
-                    break;
-                }
-                p++;
-            }
         }
+        *eq = '=';
     }
 
     if (is_assignment) {
@@ -656,11 +1295,15 @@ static int execute_line(char *line, bool interactive, bool *ai_loaded) {
             snprintf(assignment_msg, sizeof(assignment_msg), "Variable Assignment: %s = %s", trimmed, eq + 1);
             append_to_run_log(assignment_msg, 0, NULL, NULL, NULL);
         }
+        set_shell_var("?", "0");
         free(expanded);
         return EXIT_SUCCESS;
     }
 
     int status = run_pipe_segment(trimmed, NULL, NULL, interactive, ai_loaded);
+    char status_str[16];
+    snprintf(status_str, sizeof(status_str), "%d", status);
+    set_shell_var("?", status_str);
     free(expanded);
     return status;
 }
@@ -966,8 +1609,27 @@ int main(int argc, char **argv) {
 
         strip_newline(line);
 
-        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop and NOT collecting if
-        if (!collecting_loop && !collecting_if && (strlen(line) == 0 || line[0] == '#')) {
+        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop and NOT collecting if and NOT collecting func
+        if (!collecting_loop && !collecting_if && !collecting_func && (strlen(line) == 0 || line[0] == '#')) {
+            continue;
+        }
+
+        // If collecting function block
+        if (collecting_func) {
+            char *trimmed = line;
+            while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+            if (strcmp(trimmed, "{") == 0 && func_lines_count == 0) {
+                continue;
+            }
+            if (strcmp(trimmed, "}") == 0) {
+                collecting_func = false;
+                set_shell_func(func_name_being_defined, func_lines, func_lines_count);
+                func_lines_count = 0;
+                continue;
+            }
+            if (func_lines_count < MAX_LOOP_LINES) {
+                func_lines[func_lines_count++] = strdup(line);
+            }
             continue;
         }
 
@@ -1107,6 +1769,15 @@ int main(int argc, char **argv) {
         }
         free(expanded_if_start);
 
+        // Check for function start
+        char func_name[128];
+        if (parse_func_start(line, func_name)) {
+            strcpy(func_name_being_defined, func_name);
+            collecting_func = true;
+            func_lines_count = 0;
+            continue;
+        }
+
         // Execute normal command line
         int status = execute_line(line, interactive, &ai_loaded);
         last_status = status;
@@ -1163,6 +1834,20 @@ int main(int argc, char **argv) {
     for (int i = 0; i < shell_var_count; i++) {
         free(shell_vars[i].name);
         free(shell_vars[i].value);
+        for (int j = 0; j < shell_vars[i].element_count; j++) {
+            free(shell_vars[i].elements[j].key);
+            free(shell_vars[i].elements[j].value);
+        }
+        free(shell_vars[i].elements);
+    }
+
+    // Clean up functions table
+    for (int i = 0; i < shell_func_count; i++) {
+        free(shell_funcs[i].name);
+        for (int j = 0; j < shell_funcs[i].line_count; j++) {
+            free(shell_funcs[i].lines[j]);
+        }
+        free(shell_funcs[i].lines);
     }
 
     return last_status;
