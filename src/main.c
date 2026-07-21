@@ -703,12 +703,18 @@ static int get_common_prefix_len(void) {
 }
 
 static void redraw_line(const char *buf, int old_len) {
-    (void)old_len;
-    printf("\r");
-    for (int i = 0; i < 120; i++) putchar(' ');
     printf("\r");
     print_prompt();
     printf("%s", buf);
+    int new_len = (int)strlen(buf);
+    if (old_len > new_len) {
+        for (int i = 0; i < old_len - new_len; i++) {
+            putchar(' ');
+        }
+        for (int i = 0; i < old_len - new_len; i++) {
+            putchar('\b');
+        }
+    }
     fflush(stdout);
 }
 
@@ -808,6 +814,7 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
             bool is_first_word = (last_space == -1);
 
             if (strlen(prefix) > 0) {
+                int prev_len = (int)len;
                 find_completions(prefix, is_first_word);
                 if (matches_count == 1) {
                     size_t prefix_len = strlen(prefix);
@@ -823,7 +830,7 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                         }
                         buf[len] = '\0';
                     }
-                    redraw_line(buf, len);
+                    redraw_line(buf, prev_len);
                 } else if (matches_count > 1) {
                     int common_len = get_common_prefix_len();
                     if (common_len > (int)strlen(prefix)) {
@@ -833,14 +840,14 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                             len = start_idx + common_len;
                             buf[len] = '\0';
                         }
-                        redraw_line(buf, len);
+                        redraw_line(buf, prev_len);
                     } else {
                         printf("\n");
                         for (int i = 0; i < matches_count; i++) {
                             printf("%s%s  ", matches[i], match_is_dir[i] ? "/" : "");
                         }
                         printf("\n");
-                        redraw_line(buf, len);
+                        redraw_line(buf, 0);
                     }
                 }
             }
