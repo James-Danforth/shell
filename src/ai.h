@@ -11,13 +11,9 @@
  */
 bool ai_init(const char *model_path);
 
-/**
- * Runs the ReAct agent loop using Google Gemini API, sending requests via curl,
- * and presenting the output to the user.
- *
- * @param prompt User prompt string.
- */
 void ai_query(const char *prompt);
+void ai_query_with_context(const char *prompt, const char *context);
+void ai_query_diagnose(const char *log_content);
 
 /**
  * Cleans up AI history and allocations.

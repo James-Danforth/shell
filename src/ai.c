@@ -110,6 +110,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
         snprintf(fallback, 8192,
                  "You are a helpful IShell AI assistant. You are running on %s. "
                  "Current directory: %s.\n\n"
+                 "If you need to know about any files, folders, or directory layout in order to answer a query, you MUST run a command (like 'ls', 'cat [file]', or 'head [file]') to collect that information. Do not guess or reply that you do not have access; use your commands to inspect them!\n\n"
                  "You have access to the following built-in shell commands:\n"
                  "- cd [dir]: change current working directory\n"
                  "- ls: list directory contents\n"
@@ -698,6 +699,39 @@ static char * extract_json_text(const char * json_str) {
     }
     text[len] = '\0';
     return text;
+}
+
+void ai_query_with_context(const char *prompt, const char *context) {
+    size_t new_prompt_len = strlen(prompt) + strlen(context) + 256;
+    char *new_prompt = malloc(new_prompt_len);
+    if (new_prompt != NULL) {
+        snprintf(new_prompt, new_prompt_len,
+                 "Here is the context/input content:\n"
+                 "---\n"
+                 "%s\n"
+                 "---\n"
+                 "Instruction/Query: %s",
+                 context, prompt);
+        ai_query(new_prompt);
+        free(new_prompt);
+    }
+}
+
+void ai_query_diagnose(const char *log_content) {
+    size_t new_prompt_len = strlen(log_content) + 512;
+    char *new_prompt = malloc(new_prompt_len);
+    if (new_prompt != NULL) {
+        snprintf(new_prompt, new_prompt_len,
+                 "Auto-Diagnostics Context:\n"
+                 "The script encountered a failure during execution. Here are the aggregated execution logs (stdin, stdout, and stderr for commands run):\n"
+                 "---\n"
+                 "%s\n"
+                 "---\n"
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
+                 log_content);
+        ai_query(new_prompt);
+        free(new_prompt);
+    }
 }
 
 void ai_query(const char *prompt) {
