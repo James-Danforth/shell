@@ -21,8 +21,8 @@
 #include <dirent.h>
 #endif
 
-static char gemini_api_key[256] = "";
-static char gemini_model_name[128] = "gemini-1.5-flash";
+static char gemini_api_key[MAX_API_KEY_LEN] = "";
+static char gemini_model_name[MAX_MODEL_NAME_LEN] = "gemini-1.5-flash";
 
 static const char * get_temp_dir(void) {
     const char * tmp = getenv("TEMP");
@@ -135,7 +135,6 @@ struct chat_message {
     char * content;
 };
 
-#define MAX_HISTORY 64
 static struct chat_message history[MAX_HISTORY];
 static int history_count = 0;
 
@@ -660,41 +659,74 @@ static void json_unescape(char *dest, const char *src) {
 }
 
 static char * extract_json_text(const char * json_str) {
-    const char * p = strstr(json_str, "\"text\": \"");
-    if (p == NULL) {
-        p = strstr(json_str, "\"text\":\"");
+    const char *p = json_str;
+    while (1) {
+        p = strstr(p, "\"text\"");
         if (p == NULL) return NULL;
-        p += 8;
-    } else {
-        p += 9;
+        p += 6;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p == ':') {
+            p++;
+            break;
+        }
     }
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return NULL;
+    p++;
 
     size_t capacity = 8192;
-    char * text = malloc(capacity);
+    char *text = malloc(capacity);
     if (text == NULL) return NULL;
-
     size_t len = 0;
+
     while (*p != '\0') {
         if (*p == '"') {
             break;
         }
-        if (*p == '\\') {
-            if (*(p + 1) == '"') {
-                if (len + 2 >= capacity) {
-                    capacity *= 2;
-                    text = realloc(text, capacity);
-                }
-                text[len++] = '\\';
-                text[len++] = '"';
-                p += 2;
-                continue;
-            }
-        }
-        if (len + 1 >= capacity) {
+        if (len + 2 >= capacity) {
             capacity *= 2;
-            text = realloc(text, capacity);
+            char *new_text = realloc(text, capacity);
+            if (new_text == NULL) {
+                free(text);
+                return NULL;
+            }
+            text = new_text;
         }
-        text[len++] = *p;
+
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0') break;
+            if (*p == '"') text[len++] = '"';
+            else if (*p == '\\') text[len++] = '\\';
+            else if (*p == '/') text[len++] = '/';
+            else if (*p == 'b') text[len++] = '\b';
+            else if (*p == 'f') text[len++] = '\f';
+            else if (*p == 'n') text[len++] = '\n';
+            else if (*p == 'r') text[len++] = '\r';
+            else if (*p == 't') text[len++] = '\t';
+            else if (*p == 'u') {
+                if (*(p + 1) != '\0' && *(p + 2) != '\0' && *(p + 3) != '\0' && *(p + 4) != '\0') {
+                    char hex[5] = { *(p + 1), *(p + 2), *(p + 3), *(p + 4), '\0' };
+                    unsigned int val = (unsigned int)strtol(hex, NULL, 16);
+                    if (val >= 32 && val <= 126) {
+                        text[len++] = (char)val;
+                    } else {
+                        text[len++] = '\\';
+                        text[len++] = 'u';
+                        text[len++] = hex[0];
+                        text[len++] = hex[1];
+                        text[len++] = hex[2];
+                        text[len++] = hex[3];
+                    }
+                    p += 4;
+                }
+            } else {
+                text[len++] = '\\';
+                text[len++] = *p;
+            }
+        } else {
+            text[len++] = *p;
+        }
         p++;
     }
     text[len] = '\0';
@@ -859,14 +891,39 @@ void ai_query(const char *prompt) {
         fprintf(f, "}\n");
         fclose(f);
 
-        char curl_cmd[4096];
-        snprintf(curl_cmd, sizeof(curl_cmd),
-                 "curl -s -X POST \"https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s\" "
-                 "-H \"Content-Type: application/json\" "
-                 "-d @\"%s\" > \"%s\"",
-                 gemini_model_name, gemini_api_key, payload_path, response_path);
+        // Build the URL safely without shell injection risk
+        char url[512];
+        snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
+                 gemini_model_name, gemini_api_key);
 
-        int curl_status = system(curl_cmd);
+        char data_arg[PATH_MAX + 4];
+        snprintf(data_arg, sizeof(data_arg), "@%s", payload_path);
+
+        // Redirect stdout to response_path
+        int saved_stdout = dup(1);
+        int curl_status = -1;
+        FILE *resp_f = fopen(response_path, "w");
+        if (resp_f != NULL) {
+            dup2(fileno(resp_f), 1);
+            fclose(resp_f);
+            
+            // Run curl securely as a direct process
+            char *curl_argv[] = {
+                "curl", "-s", "-X", "POST", url,
+                "-H", "Content-Type: application/json",
+                "-d", data_arg, NULL
+            };
+            curl_status = execute_command(curl_argv, 9);
+        } else {
+            fprintf(stderr, "\nishell: failed to open response file for writing\n");
+        }
+
+        // Restore stdout
+        if (saved_stdout != -1) {
+            dup2(saved_stdout, 1);
+            close(saved_stdout);
+        }
+
         remove(payload_path);
 
         if (curl_status != 0) {
@@ -896,8 +953,8 @@ void ai_query(const char *prompt) {
             break;
         }
 
-        char *extracted_text = extract_json_text(json_res);
-        if (extracted_text == NULL) {
+        char *response = extract_json_text(json_res);
+        if (response == NULL) {
             const char * err_p = strstr(json_res, "\"message\": \"");
             if (err_p == NULL) {
                 err_p = strstr(json_res, "\"message\":\"");
@@ -924,10 +981,6 @@ void ai_query(const char *prompt) {
             break;
         }
         free(json_res);
-
-        char *response = malloc(strlen(extracted_text) + 1);
-        json_unescape(response, extracted_text);
-        free(extracted_text);
 
         bool is_command = false;
         const char * answer_content = NULL;

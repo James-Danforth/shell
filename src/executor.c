@@ -24,6 +24,7 @@ static int ishell_query(char **argv, int argc);
 static int ishell_head(char **argv, int argc);
 static int ishell_cat(char **argv, int argc);
 static int ishell_echo(char **argv, int argc);
+static int ishell_clear(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -40,6 +41,7 @@ static struct builtin builtins[] = {
     {"head", ishell_head},
     {"cat", ishell_cat},
     {"echo", ishell_echo},
+    {"clear", ishell_clear},
 };
 
 static int num_builtins(void) {
@@ -375,6 +377,18 @@ static int ishell_echo(char **argv, int argc) {
         }
     }
     printf("\n");
+    return 0;
+}
+
+static int ishell_clear(char **argv, int argc) {
+    (void)argv;
+    (void)argc;
+#ifdef _WIN32
+    system("cls");
+#else
+    printf("\033[2J\033[H");
+    fflush(stdout);
+#endif
     return 0;
 }
 

@@ -3,6 +3,10 @@
 
 #include <stdbool.h>
 
+#define MAX_HISTORY 64
+#define MAX_API_KEY_LEN 256
+#define MAX_MODEL_NAME_LEN 128
+
 /**
  * Initializes the AI engine, loading/verifying the Gemini API key.
  *
