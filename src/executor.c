@@ -101,11 +101,31 @@ static int ishell_help(char **argv, int argc) {
 }
 
 static int ishell_ls(char **argv, int argc) {
-    (void)argv;
-    (void)argc;
 #ifdef _WIN32
+    char search_path[MAX_PATH];
+    if (argc >= 2) {
+        DWORD attrs = GetFileAttributesA(argv[1]);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            fprintf(stderr, "ishell: ls: %s: No such file or directory\n", argv[1]);
+            return 1;
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            size_t len = strlen(argv[1]);
+            if (len > 0 && (argv[1][len - 1] == '/' || argv[1][len - 1] == '\\')) {
+                snprintf(search_path, sizeof(search_path), "%s*", argv[1]);
+            } else {
+                snprintf(search_path, sizeof(search_path), "%s/*", argv[1]);
+            }
+        } else {
+            strncpy(search_path, argv[1], sizeof(search_path) - 1);
+            search_path[sizeof(search_path) - 1] = '\0';
+        }
+    } else {
+        strcpy(search_path, "*");
+    }
+
     WIN32_FIND_DATAA findData;
-    HANDLE hFind = FindFirstFileA("*", &findData);
+    HANDLE hFind = FindFirstFileA(search_path, &findData);
     if (hFind == INVALID_HANDLE_VALUE) {
         perror("ishell: ls failed");
         return 1;
@@ -122,7 +142,11 @@ static int ishell_ls(char **argv, int argc) {
     } while (FindNextFileA(hFind, &findData));
     FindClose(hFind);
 #else
-    DIR *dir = opendir(".");
+    const char *dir_path = ".";
+    if (argc >= 2) {
+        dir_path = argv[1];
+    }
+    DIR *dir = opendir(dir_path);
     if (dir == NULL) {
         perror("ishell: ls failed");
         return 1;
