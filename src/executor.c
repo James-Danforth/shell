@@ -140,16 +140,16 @@ static int ishell_ls(char **argv, int argc) {
 
 
 static int ishell_query(char **argv, int argc) {
-    if (argc < 3) {
-        printf("Usage: query <pattern> <filename>\n");
-        printf("   or: query <column_index> <pattern> <filename>\n");
+    if (argc < 2) {
+        printf("Usage: query <pattern> [filename]\n");
+        printf("   or: query <column_index> <pattern> [filename]\n");
         return 1;
     }
 
-    bool is_col = true;
+    bool first_is_numeric = true;
     for (size_t i = 0; i < strlen(argv[1]); i++) {
         if (argv[1][i] < '0' || argv[1][i] > '9') {
-            is_col = false;
+            first_is_numeric = false;
             break;
         }
     }
@@ -158,19 +158,31 @@ static int ishell_query(char **argv, int argc) {
     const char *pattern = NULL;
     const char *filename = NULL;
 
-    if (is_col && argc >= 4) {
+    if (argc == 2) {
+        pattern = argv[1];
+        filename = NULL;
+    } else if (argc == 3) {
+        if (first_is_numeric) {
+            col_idx = atoi(argv[1]);
+            pattern = argv[2];
+            filename = NULL;
+        } else {
+            pattern = argv[1];
+            filename = argv[2];
+        }
+    } else { // argc >= 4
         col_idx = atoi(argv[1]);
         pattern = argv[2];
         filename = argv[3];
-    } else {
-        pattern = argv[1];
-        filename = argv[2];
     }
 
-    FILE *f = fopen(filename, "r");
-    if (f == NULL) {
-        perror("ishell: query open file failed");
-        return 1;
+    FILE *f = stdin;
+    if (filename != NULL) {
+        f = fopen(filename, "r");
+        if (f == NULL) {
+            perror("ishell: query open file failed");
+            return 1;
+        }
     }
 
     char line[1024];
@@ -225,7 +237,9 @@ static int ishell_query(char **argv, int argc) {
             char *line_dup = strdup(line);
 #endif
             if (line_dup == NULL) {
-                fclose(f);
+                if (filename != NULL) {
+                    fclose(f);
+                }
                 return 1;
             }
 
@@ -276,7 +290,9 @@ static int ishell_query(char **argv, int argc) {
         }
     }
 
-    fclose(f);
+    if (filename != NULL) {
+        fclose(f);
+    }
     printf("Total matches: %d\n", matches);
     return 0;
 }
