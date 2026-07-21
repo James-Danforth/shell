@@ -33,6 +33,15 @@ static int loop_items_count = 0;
 static bool collecting_loop = false;
 static bool script_has_failure = false;
 
+// Conditional (if) collection state
+static bool collecting_if = false;
+static char *if_lines[MAX_LOOP_LINES];
+static int if_lines_count = 0;
+static char *else_lines[MAX_LOOP_LINES];
+static int else_lines_count = 0;
+static bool inside_else = false;
+static char if_condition[MAX_LINE] = "";
+
 #define MAX_MATCHES 128
 static char *matches[MAX_MATCHES];
 static int matches_count = 0;
@@ -53,7 +62,7 @@ static void strip_newline(char *str) {
 
 // Display current working directory as the shell prompt
 static void print_prompt(void) {
-    if (collecting_loop) {
+    if (collecting_loop || collecting_if) {
         printf("> ");
         fflush(stdout);
         return;
@@ -239,6 +248,44 @@ static bool parse_for_loop_start(const char *line) {
 
     collecting_loop = true;
     loop_lines_count = 0;
+    return true;
+}
+
+static bool parse_if_start(const char *line) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "if ", 3) != 0) return false;
+    p += 3;
+    while (*p == ' ' || *p == '\t') p++;
+
+    char cond[MAX_LINE] = "";
+    size_t cond_len = 0;
+    while (*p != '\0') {
+        if (*p == ';') {
+            const char *next = p + 1;
+            while (*next == ' ' || *next == '\t') next++;
+            if (strncmp(next, "then", 4) == 0) {
+                break;
+            }
+        }
+        if (cond_len < sizeof(cond) - 1) {
+            cond[cond_len++] = *p;
+        }
+        p++;
+    }
+    cond[cond_len] = '\0';
+
+    // Trim trailing spaces
+    while (cond_len > 0 && (cond[cond_len - 1] == ' ' || cond[cond_len - 1] == '\t')) {
+        cond[--cond_len] = '\0';
+    }
+
+    strncpy(if_condition, cond, sizeof(if_condition) - 1);
+    if_condition[sizeof(if_condition) - 1] = '\0';
+    collecting_if = true;
+    if_lines_count = 0;
+    else_lines_count = 0;
+    inside_else = false;
     return true;
 }
 
@@ -919,8 +966,8 @@ int main(int argc, char **argv) {
 
         strip_newline(line);
 
-        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop
-        if (!collecting_loop && (strlen(line) == 0 || line[0] == '#')) {
+        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop and NOT collecting if
+        if (!collecting_loop && !collecting_if && (strlen(line) == 0 || line[0] == '#')) {
             continue;
         }
 
@@ -974,6 +1021,76 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        // If collecting conditional block
+        if (collecting_if) {
+            char *trimmed = line;
+            while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+
+            if (strcmp(trimmed, "fi") == 0) {
+                collecting_if = false;
+
+                // Evaluate condition by executing it
+                char *expanded_cond = expand_variables(if_condition);
+                int cond_status = execute_line(expanded_cond, interactive, &ai_loaded);
+                free(expanded_cond);
+
+                // Run corresponding block
+                if (cond_status == 0) {
+                    for (int j = 0; j < if_lines_count; j++) {
+                        char *line_copy = strdup(if_lines[j]);
+                        int status = execute_line(line_copy, interactive, &ai_loaded);
+                        free(line_copy);
+                        if (status == -999) {
+                            last_status = EXIT_SUCCESS;
+                            break;
+                        }
+                    }
+                } else {
+                    for (int j = 0; j < else_lines_count; j++) {
+                        char *line_copy = strdup(else_lines[j]);
+                        int status = execute_line(line_copy, interactive, &ai_loaded);
+                        free(line_copy);
+                        if (status == -999) {
+                            last_status = EXIT_SUCCESS;
+                            break;
+                        }
+                    }
+                }
+
+                // Clean up blocks
+                for (int j = 0; j < if_lines_count; j++) {
+                    free(if_lines[j]);
+                }
+                if_lines_count = 0;
+                for (int j = 0; j < else_lines_count; j++) {
+                    free(else_lines[j]);
+                }
+                else_lines_count = 0;
+                continue;
+            }
+
+            if (strcmp(trimmed, "then") == 0) {
+                continue;
+            }
+
+            if (strcmp(trimmed, "else") == 0) {
+                inside_else = true;
+                continue;
+            }
+
+            // Save line to appropriate block
+            if (inside_else) {
+                if (else_lines_count < MAX_LOOP_LINES) {
+                    else_lines[else_lines_count++] = strdup(line);
+                }
+            } else {
+                if (if_lines_count < MAX_LOOP_LINES) {
+                    if_lines[if_lines_count++] = strdup(line);
+                }
+            }
+            continue;
+        }
+
         // Check for loop start (variables inside the 'for' list are expanded first!)
         char *expanded_start = expand_variables(line);
         if (parse_for_loop_start(expanded_start)) {
@@ -981,6 +1098,14 @@ int main(int argc, char **argv) {
             continue;
         }
         free(expanded_start);
+
+        // Check for if statement start (variables inside the condition are expanded first!)
+        char *expanded_if_start = expand_variables(line);
+        if (parse_if_start(expanded_if_start)) {
+            free(expanded_if_start);
+            continue;
+        }
+        free(expanded_if_start);
 
         // Execute normal command line
         int status = execute_line(line, interactive, &ai_loaded);

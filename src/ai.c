@@ -71,7 +71,7 @@ static char * replace_placeholder(const char * src, const char * placeholder, co
 
 static char * load_system_prompt(const char * os_name, const char * cwd) {
     char * file_content = NULL;
-    FILE * f = fopen("system_prompt.txt", "r");
+    FILE * f = fopen("prompts/system_prompt.md", "r");
     if (f == NULL) {
         f = fopen("system_prompt.md", "r");
     }
@@ -228,7 +228,12 @@ static bool is_write_command(const char *cmd) {
 
 static char *capture_ishell_command(const char *cmd) {
     int stdout_fd = dup(1);
-    if (stdout_fd < 0) return NULL;
+    int stderr_fd = dup(2);
+    if (stdout_fd < 0 || stderr_fd < 0) {
+        if (stdout_fd >= 0) close(stdout_fd);
+        if (stderr_fd >= 0) close(stderr_fd);
+        return NULL;
+    }
 
     char temp_path[PATH_MAX];
     snprintf(temp_path, sizeof(temp_path), "%s/ishell_temp_out.txt", get_temp_dir());
@@ -236,25 +241,32 @@ static char *capture_ishell_command(const char *cmd) {
     FILE *temp_f = fopen(temp_path, "w");
     if (temp_f == NULL) {
         close(stdout_fd);
+        close(stderr_fd);
         return NULL;
     }
 
     fflush(stdout);
+    fflush(stderr);
     dup2(fileno(temp_f), 1);
+    dup2(fileno(temp_f), 2);
     fclose(temp_f);
 
     int cmd_argc = 0;
     char *cmd_copy = strdup(cmd);
     char **cmd_argv = parse_input(cmd_copy, &cmd_argc);
+    int status = 0;
     if (cmd_argv != NULL) {
-        execute_command(cmd_argv, cmd_argc);
+        status = execute_command(cmd_argv, cmd_argc);
         free_parsed_input(cmd_argv, cmd_argc);
     }
     free(cmd_copy);
 
     fflush(stdout);
+    fflush(stderr);
     dup2(stdout_fd, 1);
+    dup2(stderr_fd, 2);
     close(stdout_fd);
+    close(stderr_fd);
 
     FILE *read_f = fopen(temp_path, "r");
     if (read_f == NULL) {
@@ -273,7 +285,7 @@ static char *capture_ishell_command(const char *cmd) {
     size_t current_len = 0;
     while (fgets(line, sizeof(line), read_f) != NULL) {
         size_t line_len = strlen(line);
-        if (current_len + line_len < buf_size - 1) {
+        if (current_len + line_len < buf_size - 256) {
             strcat(out_buf, line);
             current_len += line_len;
         } else {
@@ -289,6 +301,22 @@ static char *capture_ishell_command(const char *cmd) {
     }
     fclose(read_f);
     remove(temp_path);
+
+    if (status != 0) {
+        char status_msg[128];
+        snprintf(status_msg, sizeof(status_msg), "\n[Command exited with status code: %d]\n", status);
+        size_t msg_len = strlen(status_msg);
+        if (current_len + msg_len < buf_size - 1) {
+            strcat(out_buf, status_msg);
+        } else {
+            buf_size += msg_len + 16;
+            char *new_buf = realloc(out_buf, buf_size);
+            if (new_buf != NULL) {
+                out_buf = new_buf;
+                strcat(out_buf, status_msg);
+            }
+        }
+    }
 
     return out_buf;
 }
@@ -322,7 +350,7 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
     strncat(context_buf, "\n--- Directory Layout & Text File Contents ---\n", buf_max - len - 1);
     len = strlen(context_buf);
 
-    const char *dirs[] = {".", "src"};
+    const char *dirs[] = {".", "src", "prompts", "scripts"};
     int num_dirs = sizeof(dirs) / sizeof(dirs[0]);
 
     for (int d = 0; d < num_dirs; d++) {

@@ -25,6 +25,7 @@ static int ishell_head(char **argv, int argc);
 static int ishell_cat(char **argv, int argc);
 static int ishell_echo(char **argv, int argc);
 static int ishell_clear(char **argv, int argc);
+static int ishell_test(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -42,6 +43,8 @@ static struct builtin builtins[] = {
     {"cat", ishell_cat},
     {"echo", ishell_echo},
     {"clear", ishell_clear},
+    {"[", ishell_test},
+    {"test", ishell_test},
 };
 
 static int num_builtins(void) {
@@ -320,7 +323,7 @@ static int ishell_query(char **argv, int argc) {
         fclose(f);
     }
     printf("Total matches: %d\n", matches);
-    return 0;
+    return (matches > 0) ? 0 : 1;
 }
 
 static int ishell_head(char **argv, int argc) {
@@ -390,6 +393,58 @@ static int ishell_clear(char **argv, int argc) {
     fflush(stdout);
 #endif
     return 0;
+}
+
+static int ishell_test(char **argv, int argc) {
+    int last = argc;
+    if (strcmp(argv[0], "[") == 0) {
+        if (argc < 2 || strcmp(argv[argc - 1], "]") != 0) {
+            fprintf(stderr, "ishell: [: missing ']'\n");
+            return 1;
+        }
+        last = argc - 1;
+    }
+
+    if (last == 3 && strcmp(argv[1], "-d") == 0) {
+#ifdef _WIN32
+        DWORD attrs = GetFileAttributesA(argv[2]);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            return 0;
+        }
+#else
+        DIR *dir = opendir(argv[2]);
+        if (dir != NULL) {
+            closedir(dir);
+            return 0;
+        }
+#endif
+        return 1;
+    }
+
+    if (last == 3 && strcmp(argv[1], "-f") == 0) {
+        FILE *f = fopen(argv[2], "r");
+        if (f != NULL) {
+            fclose(f);
+            return 0;
+        }
+        return 1;
+    }
+
+    if (last == 4 && strcmp(argv[2], "=") == 0) {
+        if (strcmp(argv[1], argv[3]) == 0) {
+            return 0;
+        }
+        return 1;
+    }
+
+    if (last == 4 && strcmp(argv[2], "!=") == 0) {
+        if (strcmp(argv[1], argv[3]) != 0) {
+            return 0;
+        }
+        return 1;
+    }
+
+    return 1;
 }
 
 

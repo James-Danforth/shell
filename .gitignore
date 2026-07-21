@@ -25,3 +25,12 @@ Makefile
 Debug/
 Release/
 x64/
+
+# Sensitive info
+.env
+
+# Executable
+ish.exe
+
+# Local testing
+scripts/

@@ -27,6 +27,12 @@ shell/
 │       └── build.yml           # GitHub Actions CI pipeline
 ├── docs/
 │   └── architecture.md         # Detailed design documentation
+├── prompts/
+│   ├── system_prompt.md        # Base AI system instructions
+│   ├── ish_syntax.md           # Reference for 'ish' scripting syntax
+│   └── ish_architecture.md     # Reference for codebase C architecture
+├── scripts/
+│   └── *.ish                   # Shell scripts for testing and review
 └── src/
     ├── main.c                  # Core REPL loop & AI invocation hooks
     ├── parser.h / parser.c     # Space and quote-aware command parsing
