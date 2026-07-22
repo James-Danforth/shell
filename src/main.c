@@ -2154,6 +2154,7 @@ static void init_default_variables(int argc, char **argv) {
     set_shell_var("GEMINI_MAX_TURNS", "64");
     set_shell_var("ISH_AUTO_DIAGNOSE", "1");
     set_shell_var("AI_EDIT", "0");
+    set_shell_var("AI_OUTPUT", "0");
 }
 
 static void source_rc_file(void) {

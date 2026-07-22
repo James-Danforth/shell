@@ -230,7 +230,11 @@ At startup, `ish` populates several default variables:
 - `PWD`: Current working directory (updates dynamically on `cd`).
 - `AI_EDIT`: Toggles whether the AI agent is allowed to execute write/edit/compile commands:
   - `0` (Default): Disabled / Read-only safety mode. All AI write commands are blocked.
-  - `1`: Enabled with confirmation. The shell prompts the user for y/n consent before executing write commands.
-  - `2`: Automatically execute write commands without prompting.
+  - `1`: Enabled with confirmation. The shell prompts the user for y/n consent before executing write/edit commands.
+  - `2`: Automatically execute write commands without prompting, but prompt for deletes/moves.
+  - `3`: Automatically run all write/edit/delete commands without prompting.
+- `AI_OUTPUT`: Toggles whether command outputs executed by the AI are printed to the terminal screen:
+  - `0` (Default): Shows command execution prompts, execution headers, and outputs.
+  - `1`: Suppresses command printing, execution headers, and command outputs, showing only the final AI responses (unless a user prompt is required for consent).
 
 It then automatically loads and executes configurations defined in the user's home directory inside **`~/.ishrc`** (e.g. `C:\Users\jpdan\.ishrc` or `/home/username/.ishrc`), allowing users to persist custom aliases, variables, or functions.

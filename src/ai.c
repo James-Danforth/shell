@@ -1214,6 +1214,9 @@ void ai_query(const char *prompt) {
                         executed_cmds_count++;
                     }
 
+                    const char *ai_out_val = get_shell_var("AI_OUTPUT");
+                    int ai_output_mode = (ai_out_val != NULL) ? atoi(ai_out_val) : 0;
+
                     bool write_op = is_write_command(cmd);
                     if (write_op) {
                         const char *ai_edit_val = get_shell_var("AI_EDIT");
@@ -1221,9 +1224,11 @@ void ai_query(const char *prompt) {
                         bool is_del = is_delete_command(cmd);
 
                         if (ai_edit_mode <= 0) {
-                            printf("\n[IShell Warning]: AI write/edit/delete commands are disabled (AI_EDIT is off).\n");
-                            printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt all), AI_EDIT=2 (auto-write, prompt-delete), or AI_EDIT=3 (auto-all)\n\n");
-                            fflush(stdout);
+                            if (ai_output_mode != 1) {
+                                printf("\n[IShell Warning]: AI write/edit/delete commands are disabled (AI_EDIT is off).\n");
+                                printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt all), AI_EDIT=2 (auto-write, prompt-delete), or AI_EDIT=3 (auto-all)\n\n");
+                                fflush(stdout);
+                            }
                             
                             size_t msg_len = strlen(cmd) + 256;
                             cmd_out = malloc(msg_len);
@@ -1260,24 +1265,32 @@ void ai_query(const char *prompt) {
                                     run_cmd = true;
                                 }
                             } else {
-                                printf("[AI automatically running write command]: %s\n", cmd);
-                                fflush(stdout);
+                                if (ai_output_mode != 1) {
+                                    printf("[AI automatically running write command]: %s\n", cmd);
+                                    fflush(stdout);
+                                }
                                 run_cmd = true;
                             }
                         } else if (ai_edit_mode >= 3) {
-                            printf("[AI automatically running command]: %s\n", cmd);
-                            fflush(stdout);
+                            if (ai_output_mode != 1) {
+                                printf("[AI automatically running command]: %s\n", cmd);
+                                fflush(stdout);
+                            }
                             run_cmd = true;
                         }
                     } else {
-                        printf("[AI automatically running read command]: %s\n", cmd);
-                        fflush(stdout);
+                        if (ai_output_mode != 1) {
+                            printf("[AI automatically running read command]: %s\n", cmd);
+                            fflush(stdout);
+                        }
                         run_cmd = true;
                     }
 
                     if (run_cmd) {
-                        printf("Executing command...\n");
-                        fflush(stdout);
+                        if (ai_output_mode != 1) {
+                            printf("Executing command...\n");
+                            fflush(stdout);
+                        }
                         cmd_out = capture_ishell_command(cmd);
                     }
                 }
@@ -1286,8 +1299,10 @@ void ai_query(const char *prompt) {
 
                 if (cmd_out != NULL) {
                     if (!already_run && run_cmd) {
-                        printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
-                        fflush(stdout);
+                        if (ai_output_mode != 1) {
+                            printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
+                            fflush(stdout);
+                        }
                     }
 
                     char observation[4096];
@@ -1301,7 +1316,9 @@ void ai_query(const char *prompt) {
                     } else if (run_cmd) {
                         add_history_message("user", "Observation: Command returned no output.");
                     } else {
-                        printf("Command execution cancelled.\n\n");
+                        if (ai_output_mode != 1) {
+                            printf("Command execution cancelled.\n\n");
+                        }
                         add_history_message("user", "Observation: Command cancelled by user.");
                     }
                 }
