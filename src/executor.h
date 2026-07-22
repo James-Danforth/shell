@@ -11,4 +11,8 @@
  */
 int execute_command(char **argv, int argc);
 
+void set_shell_alias(const char *name, const char *value);
+const char *get_shell_alias(const char *name);
+void print_shell_aliases(void);
+
 #endif // EXECUTOR_H

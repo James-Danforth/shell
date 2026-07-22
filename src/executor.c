@@ -28,6 +28,7 @@ static int ishell_clear(char **argv, int argc);
 static int ishell_test(char **argv, int argc);
 static int ishell_mv(char **argv, int argc);
 static int ishell_rm(char **argv, int argc);
+static int ishell_alias(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -49,6 +50,7 @@ static struct builtin builtins[] = {
     {"test", ishell_test},
     {"mv", ishell_mv},
     {"rm", ishell_rm},
+    {"alias", ishell_alias},
 };
 
 static int num_builtins(void) {
@@ -602,6 +604,33 @@ static int ishell_rm(char **argv, int argc) {
             perror("");
             return 1;
         }
+    }
+    return 0;
+}
+
+static int ishell_alias(char **argv, int argc) {
+    if (argc == 1) {
+        print_shell_aliases();
+        return 0;
+    }
+    
+    for (int i = 1; i < argc; i++) {
+        char *arg = argv[i];
+        char *eq = strchr(arg, '=');
+        if (eq == NULL) {
+            fprintf(stderr, "ishell alias: invalid syntax '%s'\nTry 'alias name=value'\n", arg);
+            return 1;
+        }
+        *eq = '\0';
+        char *key = arg;
+        char *val = eq + 1;
+        size_t val_len = strlen(val);
+        if (val_len >= 2 && ((val[0] == '"' && val[val_len - 1] == '"') || (val[0] == '\'' && val[val_len - 1] == '\''))) {
+            val[val_len - 1] = '\0';
+            val++;
+        }
+        set_shell_alias(key, val);
+        *eq = '=';
     }
     return 0;
 }

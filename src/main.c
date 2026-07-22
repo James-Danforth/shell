@@ -112,6 +112,44 @@ struct shell_func {
 static struct shell_func shell_funcs[MAX_FUNCS];
 static int shell_func_count = 0;
 
+struct shell_alias {
+    char *name;
+    char *value;
+};
+#define MAX_ALIASES 100
+static struct shell_alias shell_aliases[MAX_ALIASES];
+static int shell_alias_count = 0;
+
+void set_shell_alias(const char *name, const char *value) {
+    for (int i = 0; i < shell_alias_count; i++) {
+        if (strcmp(shell_aliases[i].name, name) == 0) {
+            free(shell_aliases[i].value);
+            shell_aliases[i].value = strdup(value);
+            return;
+        }
+    }
+    if (shell_alias_count < MAX_ALIASES) {
+        shell_aliases[shell_alias_count].name = strdup(name);
+        shell_aliases[shell_alias_count].value = strdup(value);
+        shell_alias_count++;
+    }
+}
+
+const char *get_shell_alias(const char *name) {
+    for (int i = 0; i < shell_alias_count; i++) {
+        if (strcmp(shell_aliases[i].name, name) == 0) {
+            return shell_aliases[i].value;
+        }
+    }
+    return NULL;
+}
+
+void print_shell_aliases(void) {
+    for (int i = 0; i < shell_alias_count; i++) {
+        printf("alias %s='%s'\n", shell_aliases[i].name, shell_aliases[i].value);
+    }
+}
+
 static char func_name_being_defined[128] = "";
 static bool collecting_func = false;
 static char *func_lines[MAX_LOOP_LINES];
@@ -1070,12 +1108,49 @@ static char *extract_ai_prompt(const char *segment) {
     return strdup(p);
 }
 
+static char *expand_alias(const char *segment) {
+    const char *p = segment;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '\0') return NULL;
+    
+    size_t len = 0;
+    while (p[len] != '\0' && p[len] != ' ' && p[len] != '\t' && p[len] != '=' && p[len] != '(' && p[len] != ')') {
+        len++;
+    }
+    if (len == 0) return NULL;
+    
+    char *first_word = malloc(len + 1);
+    if (!first_word) return NULL;
+    strncpy(first_word, p, len);
+    first_word[len] = '\0';
+    
+    const char *alias_val = get_shell_alias(first_word);
+    free(first_word);
+    
+    if (alias_val != NULL) {
+        size_t alias_len = strlen(alias_val);
+        size_t rest_len = strlen(p + len);
+        char *expanded = malloc(alias_len + rest_len + (p - segment) + 1);
+        if (expanded != NULL) {
+            size_t leading_spaces = p - segment;
+            strncpy(expanded, segment, leading_spaces);
+            strcpy(expanded + leading_spaces, alias_val);
+            strcat(expanded, p + len);
+            return expanded;
+        }
+    }
+    return NULL;
+}
+
 static int run_pipe_segment(const char *segment, const char *in_file, const char *out_file, bool interactive, bool *ai_loaded) {
+    char *expanded_seg = expand_alias(segment);
+    const char *actual_segment = expanded_seg ? expanded_seg : segment;
+
     int saved_stdin = -1;
     int saved_stdout = -1;
     int saved_stderr = -1;
 
-    const char *trimmed = segment;
+    const char *trimmed = actual_segment;
     while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
 
     char stderr_path[PATH_MAX];
@@ -1338,6 +1413,7 @@ cleanup:
         free(stderr_log);
     }
     
+    if (expanded_seg) free(expanded_seg);
     return status;
 }
 
@@ -1537,7 +1613,7 @@ static void find_completions(const char *prefix, bool is_first_word) {
     matches_count = 0;
 
     if (is_first_word) {
-        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm"};
+        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias"};
         int num_builtins = sizeof(builtins_list) / sizeof(builtins_list[0]);
         for (int i = 0; i < num_builtins; i++) {
             if (strncmp(builtins_list[i], prefix, strlen(prefix)) == 0) {
@@ -1550,17 +1626,39 @@ static void find_completions(const char *prefix, bool is_first_word) {
         }
     }
 
+    char dir_path[PATH_MAX] = "";
+    const char *file_prefix = prefix;
+    const char *last_slash = strrchr(prefix, '/');
+    const char *last_backslash = strrchr(prefix, '\\');
+    const char *slash = (last_slash > last_backslash) ? last_slash : last_backslash;
+
+    if (slash != NULL) {
+        size_t dir_len = slash - prefix + 1;
+        strncpy(dir_path, prefix, dir_len);
+        dir_path[dir_len] = '\0';
+        file_prefix = slash + 1;
+    }
+
     #ifdef _WIN32
+    char search_pattern[PATH_MAX];
+    if (strlen(dir_path) > 0) {
+        snprintf(search_pattern, sizeof(search_pattern), "%s*", dir_path);
+    } else {
+        strcpy(search_pattern, "*");
+    }
+
     WIN32_FIND_DATAA findData;
-    HANDLE hFind = FindFirstFileA("*", &findData);
+    HANDLE hFind = FindFirstFileA(search_pattern, &findData);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
             if (strcmp(findData.cFileName, ".") == 0 || strcmp(findData.cFileName, "..") == 0) {
                 continue;
             }
-            if (strncmp(findData.cFileName, prefix, strlen(prefix)) == 0) {
+            if (strncmp(findData.cFileName, file_prefix, strlen(file_prefix)) == 0) {
                 if (matches_count < MAX_MATCHES) {
-                    matches[matches_count] = strdup(findData.cFileName);
+                    char full_match[PATH_MAX];
+                    snprintf(full_match, sizeof(full_match), "%s%s", dir_path, findData.cFileName);
+                    matches[matches_count] = strdup(full_match);
                     match_is_dir[matches_count] = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? true : false;
                     matches_count++;
                 }
@@ -1569,16 +1667,26 @@ static void find_completions(const char *prefix, bool is_first_word) {
         FindClose(hFind);
     }
     #else
-    DIR *dir = opendir(".");
+    const char *open_path = (strlen(dir_path) > 0) ? dir_path : ".";
+    char clean_open_path[PATH_MAX];
+    strcpy(clean_open_path, open_path);
+    size_t clean_len = strlen(clean_open_path);
+    if (clean_len > 1 && (clean_open_path[clean_len - 1] == '/' || clean_open_path[clean_len - 1] == '\\')) {
+        clean_open_path[clean_len - 1] = '\0';
+    }
+
+    DIR *dir = opendir(clean_open_path);
     if (dir != NULL) {
         struct dirent *entry;
         while ((entry = readdir(dir)) != NULL) {
             if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
                 continue;
             }
-            if (strncmp(entry->d_name, prefix, strlen(prefix)) == 0) {
+            if (strncmp(entry->d_name, file_prefix, strlen(file_prefix)) == 0) {
                 if (matches_count < MAX_MATCHES) {
-                    matches[matches_count] = strdup(entry->d_name);
+                    char full_match[PATH_MAX];
+                    snprintf(full_match, sizeof(full_match), "%s%s", dir_path, entry->d_name);
+                    matches[matches_count] = strdup(full_match);
                     bool is_d = false;
                     #ifdef DT_DIR
                     if (entry->d_type == DT_DIR) {
