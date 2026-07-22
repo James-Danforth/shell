@@ -1075,6 +1075,9 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
     int saved_stdout = -1;
     int saved_stderr = -1;
 
+    const char *trimmed = segment;
+    while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+
     char stderr_path[PATH_MAX];
     snprintf(stderr_path, sizeof(stderr_path), "%s/ish_stderr_%d.txt", get_temp_dir(), get_pid());
     
@@ -1090,7 +1093,7 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
         }
     }
     
-    bool capture_stdout = (!interactive && out_file == NULL);
+    bool capture_stdout = (out_file == NULL && trimmed[0] != '?');
     if (out_file != NULL) {
         saved_stdout = dup(1);
         FILE *f = fopen(out_file, "w");
@@ -1107,7 +1110,7 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
         }
     }
 
-    bool capture_stderr = !interactive;
+    bool capture_stderr = (trimmed[0] != '?');
     if (capture_stderr) {
         saved_stderr = dup(2);
         FILE *f = fopen(stderr_path, "w");
@@ -1117,9 +1120,6 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
         }
     }
 
-    const char *trimmed = segment;
-    while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
-    
     int status = EXIT_SUCCESS;
     if (trimmed[0] == '?') {
         char *prompt = extract_ai_prompt(trimmed);
@@ -1163,11 +1163,89 @@ static int run_pipe_segment(const char *segment, const char *in_file, const char
         char **parsed_argv = parse_input(seg_copy, &parsed_argc);
         
         if (parsed_argv != NULL) {
-            if (is_shell_func(parsed_argv[0])) {
-                status = execute_shell_func(parsed_argv[0], parsed_argv, parsed_argc, interactive, ai_loaded);
-            } else {
-                status = execute_command(parsed_argv, parsed_argc);
+            char *redir_out = NULL;
+            bool append_out = false;
+            char *redir_in = NULL;
+            
+            int new_argc = 0;
+            char **new_argv = malloc((parsed_argc + 1) * sizeof(char *));
+            
+            for (int i = 0; i < parsed_argc; i++) {
+                if (strcmp(parsed_argv[i], ">") == 0) {
+                    if (i + 1 < parsed_argc) {
+                        redir_out = parsed_argv[i + 1];
+                        append_out = false;
+                        i++;
+                    }
+                } else if (strcmp(parsed_argv[i], ">>") == 0) {
+                    if (i + 1 < parsed_argc) {
+                        redir_out = parsed_argv[i + 1];
+                        append_out = true;
+                        i++;
+                    }
+                } else if (strcmp(parsed_argv[i], "<") == 0) {
+                    if (i + 1 < parsed_argc) {
+                        redir_in = parsed_argv[i + 1];
+                        i++;
+                    }
+                } else {
+                    new_argv[new_argc++] = parsed_argv[i];
+                }
             }
+            new_argv[new_argc] = NULL;
+
+            int original_stdin = -1;
+            int original_stdout = -1;
+            FILE *file_in = NULL;
+            FILE *file_out = NULL;
+
+            if (redir_in != NULL) {
+                original_stdin = dup(0);
+                file_in = fopen(redir_in, "r");
+                if (file_in != NULL) {
+                    dup2(fileno(file_in), 0);
+                } else {
+                    perror("ishell: open input file failed");
+                    status = EXIT_FAILURE;
+                }
+            }
+
+            if (status != EXIT_FAILURE && redir_out != NULL) {
+                original_stdout = dup(1);
+                file_out = fopen(redir_out, append_out ? "a" : "w");
+                if (file_out != NULL) {
+                    dup2(fileno(file_out), 1);
+                } else {
+                    perror("ishell: open output file failed");
+                    status = EXIT_FAILURE;
+                }
+            }
+
+            if (status != EXIT_FAILURE && new_argc > 0) {
+                if (is_shell_func(new_argv[0])) {
+                    status = execute_shell_func(new_argv[0], new_argv, new_argc, interactive, ai_loaded);
+                } else {
+                    status = execute_command(new_argv, new_argc);
+                }
+            }
+
+            if (file_in != NULL) {
+                fclose(file_in);
+                if (original_stdin != -1) {
+                    dup2(original_stdin, 0);
+                    close(original_stdin);
+                }
+            }
+
+            if (file_out != NULL) {
+                fclose(file_out);
+                if (original_stdout != -1) {
+                    dup2(original_stdout, 1);
+                    close(original_stdout);
+                }
+            }
+
+            free(new_argv);
             free_parsed_input(parsed_argv, parsed_argc);
         }
         free(seg_copy);
@@ -1190,7 +1268,7 @@ cleanup:
         saved_stdin = -1;
     }
 
-    if (!interactive) {
+    {
         char *stdin_log = NULL;
         char *stdout_log = NULL;
         char *stderr_log = NULL;
@@ -1246,11 +1324,14 @@ cleanup:
             remove(stderr_path);
         }
 
-        append_to_run_log(trimmed, status, stdin_log, stdout_log, stderr_log);
-
-        if (status != 0 && status != -999) {
-            script_has_failure = true;
+        if (!interactive) {
+            append_to_run_log(trimmed, status, stdin_log, stdout_log, stderr_log);
+            if (status != 0 && status != -999) {
+                script_has_failure = true;
+            }
         }
+        
+        append_to_session_log(trimmed, status, stdout_log, stderr_log);
 
         free(stdin_log);
         free(stdout_log);
@@ -1435,6 +1516,7 @@ static int execute_line(char *line, bool interactive, bool *ai_loaded) {
             snprintf(assignment_msg, sizeof(assignment_msg), "Variable Assignment: %s = %s", trimmed, eq + 1);
             append_to_run_log(assignment_msg, 0, NULL, NULL, NULL);
         }
+        append_to_session_log(trimmed, 0, NULL, NULL);
         set_shell_var("?", "0");
         free(expanded);
         return EXIT_SUCCESS;
@@ -1548,11 +1630,89 @@ static void redraw_line(const char *buf, int old_len) {
     fflush(stdout);
 }
 
+#define KEY_UP 1001
+#define KEY_DOWN 1002
+#define MAX_HISTORY_LINES 100
+
+static char *cmd_history[MAX_HISTORY_LINES];
+static int cmd_history_count = 0;
+
+struct session_log_entry {
+    char *cmd;
+    int status;
+    char *stdout_log;
+    char *stderr_log;
+};
+#define MAX_SESSION_LOGS 20
+static struct session_log_entry session_logs[MAX_SESSION_LOGS];
+static int session_logs_count = 0;
+
+void append_to_session_log(const char *cmd, int status, const char *stdout_log, const char *stderr_log) {
+    if (session_logs_count >= MAX_SESSION_LOGS) {
+        free(session_logs[0].cmd);
+        free(session_logs[0].stdout_log);
+        free(session_logs[0].stderr_log);
+        for (int i = 1; i < session_logs_count; i++) {
+            session_logs[i - 1] = session_logs[i];
+        }
+        session_logs_count--;
+    }
+    session_logs[session_logs_count].cmd = strdup(cmd);
+    session_logs[session_logs_count].status = status;
+    session_logs[session_logs_count].stdout_log = stdout_log ? strdup(stdout_log) : strdup("");
+    session_logs[session_logs_count].stderr_log = stderr_log ? strdup(stderr_log) : strdup("");
+    session_logs_count++;
+}
+
+char *get_session_log_string(void) {
+    size_t cap = 16384;
+    char *res = malloc(cap);
+    if (!res) return NULL;
+    res[0] = '\0';
+    size_t len = 0;
+    
+    for (int i = 0; i < session_logs_count; i++) {
+        char entry[8192];
+        snprintf(entry, sizeof(entry), 
+                 "Command: %s\nExit Code: %d\nStdout:\n%s\nStderr:\n%s\n---\n",
+                 session_logs[i].cmd, 
+                 session_logs[i].status, 
+                 session_logs[i].stdout_log, 
+                 session_logs[i].stderr_log);
+        size_t entry_len = strlen(entry);
+        if (len + entry_len >= cap - 1) {
+            cap *= 2;
+            res = realloc(res, cap);
+            if (!res) return NULL;
+        }
+        strcpy(res + len, entry);
+        len += entry_len;
+    }
+    return res;
+}
+
+static void add_to_cmd_history(const char *line) {
+    if (strlen(line) == 0) return;
+    if (cmd_history_count > 0 && strcmp(cmd_history[cmd_history_count - 1], line) == 0) {
+        return;
+    }
+    if (cmd_history_count >= MAX_HISTORY_LINES) {
+        free(cmd_history[0]);
+        for (int i = 1; i < cmd_history_count; i++) {
+            cmd_history[i - 1] = cmd_history[i];
+        }
+        cmd_history_count--;
+    }
+    cmd_history[cmd_history_count++] = strdup(line);
+}
+
 #ifdef _WIN32
 static int read_char(void) {
     int ch = _getch();
     if (ch == 0 || ch == 0xE0) {
-        _getch();
+        int code = _getch();
+        if (code == 72) return KEY_UP;
+        if (code == 80) return KEY_DOWN;
         return 0;
     }
     return ch;
@@ -1582,8 +1742,27 @@ static int read_char(void) {
     enable_raw_mode();
     char ch;
     ssize_t n = read(STDIN_FILENO, &ch, 1);
+    if (n <= 0) {
+        disable_raw_mode();
+        return 0;
+    }
+    if (ch == 27) { // Escape
+        char seq[2];
+        // Read next two characters
+        if (read(STDIN_FILENO, &seq[0], 1) > 0 && read(STDIN_FILENO, &seq[1], 1) > 0) {
+            if (seq[0] == '[') {
+                if (seq[1] == 'A') {
+                    disable_raw_mode();
+                    return KEY_UP;
+                }
+                if (seq[1] == 'B') {
+                    disable_raw_mode();
+                    return KEY_DOWN;
+                }
+            }
+        }
+    }
     disable_raw_mode();
-    if (n <= 0) return 0;
     return (int)ch;
 }
 #endif
@@ -1591,10 +1770,40 @@ static int read_char(void) {
 static char *read_line_with_autocomplete(char *buf, size_t max_len) {
     size_t len = 0;
     buf[0] = '\0';
+    int history_index = cmd_history_count;
 
     while (len < max_len - 1) {
         int ch = read_char();
         if (ch <= 0) {
+            continue;
+        }
+
+        if (ch == KEY_UP) {
+            if (history_index > 0) {
+                int old_len = (int)len;
+                history_index--;
+                strncpy(buf, cmd_history[history_index], max_len - 1);
+                buf[max_len - 1] = '\0';
+                len = strlen(buf);
+                redraw_line(buf, old_len);
+            }
+            continue;
+        }
+
+        if (ch == KEY_DOWN) {
+            int old_len = (int)len;
+            if (history_index < cmd_history_count - 1) {
+                history_index++;
+                strncpy(buf, cmd_history[history_index], max_len - 1);
+                buf[max_len - 1] = '\0';
+                len = strlen(buf);
+                redraw_line(buf, old_len);
+            } else if (history_index == cmd_history_count - 1) {
+                history_index++;
+                buf[0] = '\0';
+                len = 0;
+                redraw_line(buf, old_len);
+            }
             continue;
         }
 
@@ -1832,6 +2041,7 @@ int main(int argc, char **argv) {
             if (read_line_with_autocomplete(line, sizeof(line)) == NULL) {
                 break;
             }
+            add_to_cmd_history(line);
         } else {
             // Read line of input
             if (fgets(line, sizeof(line), input) == NULL) {
@@ -2029,7 +2239,9 @@ int main(int argc, char **argv) {
         char log_path[PATH_MAX];
         snprintf(log_path, sizeof(log_path), "%s/ish_script_run.log", get_temp_dir());
         
-        if (script_has_failure) {
+        const char *auto_diag_val = get_shell_var("ISH_AUTO_DIAGNOSE");
+        bool auto_diag = (auto_diag_val == NULL || strcmp(auto_diag_val, "1") == 0);
+        if (script_has_failure && auto_diag) {
             FILE *lf = fopen(log_path, "r");
             if (lf != NULL) {
                 fseek(lf, 0, SEEK_END);

@@ -903,6 +903,17 @@ void ai_query(const char *prompt) {
         return;
     }
 
+    const char *ai_edit_val = get_shell_var("AI_EDIT");
+    bool ai_edit_enabled = (ai_edit_val != NULL && strcmp(ai_edit_val, "1") == 0);
+    char *temp_prompt = malloc(strlen(sys_prompt) + 256);
+    if (temp_prompt != NULL) {
+        sprintf(temp_prompt, "%s\n\n[Active Session Environment]:\nAI_EDIT is currently set to: %d. "
+                             "(If 1, write and edit commands are fully allowed/unblocked. If 0, write/edit commands are blocked.)", 
+                sys_prompt, ai_edit_enabled ? 1 : 0);
+        free(sys_prompt);
+        sys_prompt = temp_prompt;
+    }
+
     if (history_count == 0) {
         size_t user_buf_size = 262144;
         char *user_message_buf = malloc(user_buf_size);
@@ -912,6 +923,18 @@ void ai_query(const char *prompt) {
                      "Note: The directory layout and the contents of files mentioned in your request are provided below. "
                      "Please read them directly and answer the request using the 'ANSWER:' format. "
                      "Do NOT run any shell commands (like ls, cat, head) to view them.\n", prompt);
+            
+            char *sess_log = get_session_log_string();
+            if (sess_log != NULL) {
+                size_t curr_len = strlen(user_message_buf);
+                if (curr_len + strlen(sess_log) + 128 < user_buf_size) {
+                    strcat(user_message_buf, "\n--- Recent Interactive Session Execution Log ---\n");
+                    strcat(user_message_buf, sess_log);
+                    strcat(user_message_buf, "-------------------------------------------------\n");
+                }
+                free(sess_log);
+            }
+
             append_directory_context(user_message_buf, user_buf_size, prompt);
 
             char *sanitized_user_msg = malloc(strlen(user_message_buf) * 2 + 1);

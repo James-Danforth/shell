@@ -38,7 +38,24 @@ ls | query "status"
 
 ---
 
-## 4. For Loops
+## 4. File Redirection
+`ish` supports standard output and input file redirection using `>`, `>>`, and `<`:
+- `>`: Overwrite stdout to a file (creates the file if it doesn't exist).
+  ```bash
+  echo "hello" > list.txt
+  ```
+- `>>`: Append stdout to a file.
+  ```bash
+  echo "next line" >> list.txt
+  ```
+- `<`: Redirect stdin from a file.
+  ```bash
+  cat < list.txt
+  ```
+
+---
+
+## 5. For Loops
 Loops allow repeating commands over a list of items.
 ### Syntax
 ```bash
@@ -59,7 +76,7 @@ done
 
 ---
 
-## 5. Conditional Statements (If/Else)
+## 6. Conditional Statements (If/Else)
 `ish` supports bash-style conditional statements using `if`, `then`, `else`, and `fi`.
 
 ### Syntax
@@ -90,7 +107,7 @@ fi
 
 ---
 
-## 6. Built-in Commands
+## 7. Built-in Commands
 The shell includes several built-in commands that run directly in the shell process:
 - `cd [dir]`: Change current working directory.
 - `ls [dir]`: List directory contents (built-in implementation for portability).
@@ -106,7 +123,7 @@ The shell includes several built-in commands that run directly in the shell proc
 
 ---
 
-## 7. AI Commands & Queries
+## 8. AI Commands & Queries
 The shell is AI-capable. You can trigger AI queries in two ways:
 
 ### Interactive / Inline Query
@@ -123,7 +140,7 @@ cat scripts/status.ish | ? "Give a one sentence summary of this script"
 
 ---
 
-## 8. Functions
+## 9. Functions
 `ish` supports standard Bash-style function declarations. You can define reusable blocks of commands:
 ```bash
 my_function() {
@@ -138,7 +155,7 @@ my_function hello world
 
 ---
 
-## 9. Arrays & Dictionaries
+## 10. Arrays & Dictionaries
 Dynamic array and dictionary structures are natively supported.
 
 ### Python-like Arrays
@@ -166,7 +183,7 @@ echo "Added key: $my_dict['version']"
 
 ---
 
-## 10. Command Substitution
+## 11. Command Substitution
 Allows the output of a command to be captured and substituted inline:
 ```bash
 FILES=$(ls)
@@ -175,7 +192,7 @@ echo "Files in directory: $FILES"
 
 ---
 
-## 11. Exit Status (`$?`)
+## 12. Exit Status (`$?`)
 The exit code of the last executed command or pipeline is stored in the special variable `$?`.
 - Success yields `0`.
 - Failure yields non-zero (typically `1` or cmd-specific exit codes).
@@ -189,7 +206,7 @@ echo "Status of failed command: $?"
 
 ---
 
-## 12. Subshells
+## 13. Subshells
 Group commands inside `( ... )` to isolate changes (like variable assignments or working directories) from the parent session:
 ```bash
 (cd src; temp_var="hello"; echo "Subshell PWD: $PWD")
@@ -199,7 +216,7 @@ echo "Parent var is empty: $temp_var"
 
 ---
 
-## 13. Shell Startup & `.ishrc` Configuration
+## 14. Shell Startup & `.ishrc` Configuration
 At startup, `ish` populates several default variables:
 - `ISH_VERSION`: The current shell version.
 - `OS`: Current operating system (`Windows_NT` or `Linux`).
