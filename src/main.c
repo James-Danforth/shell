@@ -1814,6 +1814,9 @@ static void add_to_cmd_history(const char *line) {
     cmd_history[cmd_history_count++] = strdup(line);
 }
 
+#define KEY_LEFT 1003
+#define KEY_RIGHT 1004
+
 #ifdef _WIN32
 static int read_char(void) {
     int ch = _getch();
@@ -1821,6 +1824,8 @@ static int read_char(void) {
         int code = _getch();
         if (code == 72) return KEY_UP;
         if (code == 80) return KEY_DOWN;
+        if (code == 75) return KEY_LEFT;
+        if (code == 77) return KEY_RIGHT;
         return 0;
     }
     return ch;
@@ -1856,7 +1861,6 @@ static int read_char(void) {
     }
     if (ch == 27) { // Escape
         char seq[2];
-        // Read next two characters
         if (read(STDIN_FILENO, &seq[0], 1) > 0 && read(STDIN_FILENO, &seq[1], 1) > 0) {
             if (seq[0] == '[') {
                 if (seq[1] == 'A') {
@@ -1866,6 +1870,14 @@ static int read_char(void) {
                 if (seq[1] == 'B') {
                     disable_raw_mode();
                     return KEY_DOWN;
+                }
+                if (seq[1] == 'C') {
+                    disable_raw_mode();
+                    return KEY_RIGHT;
+                }
+                if (seq[1] == 'D') {
+                    disable_raw_mode();
+                    return KEY_LEFT;
                 }
             }
         }
@@ -1877,6 +1889,7 @@ static int read_char(void) {
 
 static char *read_line_with_autocomplete(char *buf, size_t max_len) {
     size_t len = 0;
+    size_t cursor_pos = 0;
     buf[0] = '\0';
     int history_index = cmd_history_count;
 
@@ -1893,6 +1906,7 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                 strncpy(buf, cmd_history[history_index], max_len - 1);
                 buf[max_len - 1] = '\0';
                 len = strlen(buf);
+                cursor_pos = len;
                 redraw_line(buf, old_len);
             }
             continue;
@@ -1905,21 +1919,48 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                 strncpy(buf, cmd_history[history_index], max_len - 1);
                 buf[max_len - 1] = '\0';
                 len = strlen(buf);
+                cursor_pos = len;
                 redraw_line(buf, old_len);
             } else if (history_index == cmd_history_count - 1) {
                 history_index++;
                 buf[0] = '\0';
                 len = 0;
+                cursor_pos = 0;
                 redraw_line(buf, old_len);
             }
             continue;
         }
 
+        if (ch == KEY_LEFT) {
+            if (cursor_pos > 0) {
+                cursor_pos--;
+                printf("\b");
+                fflush(stdout);
+            }
+            continue;
+        }
+
+        if (ch == KEY_RIGHT) {
+            if (cursor_pos < len) {
+                putchar(buf[cursor_pos]);
+                cursor_pos++;
+                fflush(stdout);
+            }
+            continue;
+        }
+
         if (ch == 8 || ch == 127) {
-            if (len > 0) {
+            if (cursor_pos > 0) {
+                for (size_t i = cursor_pos - 1; i < len; i++) {
+                    buf[i] = buf[i + 1];
+                }
                 len--;
-                buf[len] = '\0';
-                printf("\b \b");
+                cursor_pos--;
+                
+                printf("\b%s ", &buf[cursor_pos]);
+                for (size_t i = len + 1; i > cursor_pos; i--) {
+                    printf("\b");
+                }
                 fflush(stdout);
             }
             continue;
@@ -1976,6 +2017,7 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                             buf[len++] = ' ';
                         }
                         buf[len] = '\0';
+                        cursor_pos = len;
                     }
                     redraw_line(buf, prev_len);
                 } else if (matches_count > 1) {
@@ -1986,6 +2028,7 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
                             strncpy(buf + start_idx, matches[0], common_len);
                             len = start_idx + common_len;
                             buf[len] = '\0';
+                            cursor_pos = len;
                         }
                         redraw_line(buf, prev_len);
                     } else {
@@ -2002,9 +2045,19 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
         }
 
         if (ch >= 32 && ch < 127) {
-            buf[len++] = (char)ch;
+            for (size_t i = len + 1; i > cursor_pos; i--) {
+                buf[i] = buf[i - 1];
+            }
+            buf[cursor_pos] = (char)ch;
+            len++;
             buf[len] = '\0';
-            putchar(ch);
+            
+            printf("%s", &buf[cursor_pos]);
+            cursor_pos++;
+            
+            for (size_t i = len; i > cursor_pos; i--) {
+                printf("\b");
+            }
             fflush(stdout);
         }
     }

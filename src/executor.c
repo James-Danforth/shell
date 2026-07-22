@@ -624,10 +624,12 @@ static int ishell_alias(char **argv, int argc) {
         *eq = '\0';
         char *key = arg;
         char *val = eq + 1;
-        size_t val_len = strlen(val);
-        if (val_len >= 2 && ((val[0] == '"' && val[val_len - 1] == '"') || (val[0] == '\'' && val[val_len - 1] == '\''))) {
-            val[val_len - 1] = '\0';
+        if (*val == '"' || *val == '\'') {
             val++;
+        }
+        size_t val_len = strlen(val);
+        if (val_len > 0 && (val[val_len - 1] == '"' || val[val_len - 1] == '\'')) {
+            val[val_len - 1] = '\0';
         }
         set_shell_alias(key, val);
         *eq = '=';
