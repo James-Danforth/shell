@@ -29,6 +29,7 @@ static int ishell_test(char **argv, int argc);
 static int ishell_mv(char **argv, int argc);
 static int ishell_rm(char **argv, int argc);
 static int ishell_alias(char **argv, int argc);
+static int ishell_unset(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -51,6 +52,7 @@ static struct builtin builtins[] = {
     {"mv", ishell_mv},
     {"rm", ishell_rm},
     {"alias", ishell_alias},
+    {"unset", ishell_unset},
 };
 
 static int num_builtins(void) {
@@ -633,6 +635,17 @@ static int ishell_alias(char **argv, int argc) {
         }
         set_shell_alias(key, val);
         *eq = '=';
+    }
+    return 0;
+}
+
+static int ishell_unset(char **argv, int argc) {
+    if (argc < 2) {
+        fprintf(stderr, "ishell unset: missing variable name\nTry 'unset VAR_NAME'\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; i++) {
+        unset_shell_var(argv[i]);
     }
     return 0;
 }

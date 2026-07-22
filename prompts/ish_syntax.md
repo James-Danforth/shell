@@ -118,6 +118,10 @@ The shell includes several built-in commands that run directly in the shell proc
 - `echo [text]`: Print text.
 - `[`: Portable conditional test command.
 - `clear`: Clears the terminal screen (cross-platform).
+- `mv <src> <dest>`: Rename or move a file (cross-platform builtin).
+- `rm <file>`: Delete a file (cross-platform builtin).
+- `alias [name=val]`: Define or display command aliases.
+- `unset <var>`: Delete a shell/environment variable.
 - `help`: Print the help menu.
 - `exit`: Exits the shell.
 

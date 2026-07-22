@@ -150,6 +150,26 @@ void print_shell_aliases(void) {
     }
 }
 
+void unset_shell_var(const char *name) {
+    for (int i = 0; i < shell_var_count; i++) {
+        if (strcmp(shell_vars[i].name, name) == 0) {
+            free(shell_vars[i].name);
+            free(shell_vars[i].value);
+            for (int j = 0; j < shell_vars[i].element_count; j++) {
+                free(shell_vars[i].elements[j].key);
+                free(shell_vars[i].elements[j].value);
+            }
+            free(shell_vars[i].elements);
+            
+            for (int j = i + 1; j < shell_var_count; j++) {
+                shell_vars[j - 1] = shell_vars[j];
+            }
+            shell_var_count--;
+            return;
+        }
+    }
+}
+
 static char func_name_being_defined[128] = "";
 static bool collecting_func = false;
 static char *func_lines[MAX_LOOP_LINES];
@@ -1613,7 +1633,7 @@ static void find_completions(const char *prefix, bool is_first_word) {
     matches_count = 0;
 
     if (is_first_word) {
-        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias"};
+        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias", "unset"};
         int num_builtins = sizeof(builtins_list) / sizeof(builtins_list[0]);
         for (int i = 0; i < num_builtins; i++) {
             if (strncmp(builtins_list[i], prefix, strlen(prefix)) == 0) {
