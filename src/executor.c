@@ -1,4 +1,5 @@
 #include "executor.h"
+#include "editor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@ static int ishell_mv(char **argv, int argc);
 static int ishell_rm(char **argv, int argc);
 static int ishell_alias(char **argv, int argc);
 static int ishell_unset(char **argv, int argc);
+static int ishell_edit(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -53,6 +55,7 @@ static struct builtin builtins[] = {
     {"rm", ishell_rm},
     {"alias", ishell_alias},
     {"unset", ishell_unset},
+    {"edit", ishell_edit},
 };
 
 static int num_builtins(void) {
@@ -644,4 +647,12 @@ static int ishell_unset(char **argv, int argc) {
         unset_shell_var(argv[i]);
     }
     return 0;
+}
+
+static int ishell_edit(char **argv, int argc) {
+    if (argc < 2) {
+        fprintf(stderr, "ishell edit: missing filename\nTry 'edit <filename>'\n");
+        return 1;
+    }
+    return launch_editor(argv[1]);
 }

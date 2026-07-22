@@ -11,6 +11,7 @@ set(SOURCES
     src/parser.c
     src/executor.c
     src/ai.c
+    src/editor.c
 )
 
 # Header files
@@ -18,6 +19,7 @@ set(HEADERS
     src/parser.h
     src/executor.h
     src/ai.h
+    src/editor.h
 )
 
 # Define executable as ish

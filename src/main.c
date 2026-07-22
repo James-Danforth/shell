@@ -1633,7 +1633,7 @@ static void find_completions(const char *prefix, bool is_first_word) {
     matches_count = 0;
 
     if (is_first_word) {
-        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias", "unset"};
+        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias", "unset", "edit"};
         int num_builtins = sizeof(builtins_list) / sizeof(builtins_list[0]);
         for (int i = 0; i < num_builtins; i++) {
             if (strncmp(builtins_list[i], prefix, strlen(prefix)) == 0) {

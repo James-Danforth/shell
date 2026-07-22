@@ -1338,3 +1338,121 @@ void ai_query(const char *prompt) {
 void ai_cleanup(void) {
     clear_history();
 }
+
+char *ai_query_editor(const char *file_content, const char *query, const char *filename) {
+    if (strlen(gemini_api_key) == 0) {
+        if (!ai_init(NULL)) {
+            return NULL;
+        }
+    }
+    
+    char payload_path[PATH_MAX];
+    char response_path[PATH_MAX];
+    snprintf(payload_path, sizeof(payload_path), "%s/ish_editor_payload.json", get_temp_dir());
+    snprintf(response_path, sizeof(response_path), "%s/ish_editor_response.json", get_temp_dir());
+
+    FILE *f = fopen(payload_path, "w");
+    if (f == NULL) {
+        return NULL;
+    }
+    
+    const char *system_prompt = 
+        "You are an expert AI code completion assistant inside a text editor.\n"
+        "You are given the full text of the file and a query asking for code/text to be inserted.\n"
+        "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
+        "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations. "
+        "Your output will be dropped directly into the file as is.";
+        
+    fprintf(f, "{\n");
+    fprintf(f, "  \"systemInstruction\": {\n");
+    fprintf(f, "    \"parts\": [\n");
+    char *escaped_sys = malloc(strlen(system_prompt) * 4 + 1);
+    json_escape(escaped_sys, system_prompt, strlen(system_prompt) * 4 + 1);
+    fprintf(f, "      { \"text\": \"%s\" }\n", escaped_sys);
+    free(escaped_sys);
+    fprintf(f, "    ]\n");
+    fprintf(f, "  },\n");
+    
+    fprintf(f, "  \"contents\": [\n");
+    fprintf(f, "    {\n");
+    fprintf(f, "      \"role\": \"user\",\n");
+    fprintf(f, "      \"parts\": [\n");
+    
+    size_t prompt_sz = strlen(file_content) + strlen(query) + 256;
+    char *user_prompt = malloc(prompt_sz);
+    snprintf(user_prompt, prompt_sz,
+             "Filename: %s\n"
+             "File Contents:\n"
+             "\"\"\"\n%s\n\"\"\"\n\n"
+             "Query to replace: %s\n",
+             filename, file_content, query);
+             
+    char *escaped_user = malloc(strlen(user_prompt) * 4 + 1);
+    json_escape(escaped_user, user_prompt, strlen(user_prompt) * 4 + 1);
+    fprintf(f, "        { \"text\": \"%s\" }\n", escaped_user);
+    free(escaped_user);
+    free(user_prompt);
+    
+    fprintf(f, "      ]\n");
+    fprintf(f, "    }\n");
+    fprintf(f, "  ]\n");
+    fprintf(f, "}\n");
+    fclose(f);
+
+    char url[512];
+    snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
+             gemini_model_name, gemini_api_key);
+
+    char data_arg[PATH_MAX + 4];
+    snprintf(data_arg, sizeof(data_arg), "@%s", payload_path);
+
+    int saved_stdout = dup(1);
+    int curl_status = -1;
+    FILE *resp_f = fopen(response_path, "w");
+    if (resp_f != NULL) {
+        dup2(fileno(resp_f), 1);
+        fclose(resp_f);
+        
+        char *curl_argv[] = {
+            "curl", "-s", "-X", "POST", url,
+            "-H", "Content-Type: application/json",
+            "-d", data_arg, NULL
+        };
+        curl_status = execute_command(curl_argv, 9);
+    }
+
+    if (saved_stdout != -1) {
+        dup2(saved_stdout, 1);
+        close(saved_stdout);
+    }
+
+    remove(payload_path);
+
+    if (curl_status != 0) {
+        remove(response_path);
+        return NULL;
+    }
+
+    FILE *rf = fopen(response_path, "r");
+    if (rf == NULL) {
+        return NULL;
+    }
+    fseek(rf, 0, SEEK_END);
+    long sz = ftell(rf);
+    fseek(rf, 0, SEEK_SET);
+    char *json_res = malloc(sz + 1);
+    if (json_res != NULL) {
+        size_t read_bytes = fread(json_res, 1, sz, rf);
+        json_res[read_bytes] = '\0';
+    }
+    fclose(rf);
+    remove(response_path);
+
+    if (json_res == NULL) {
+        return NULL;
+    }
+
+    char *response = extract_json_text(json_res);
+    free(json_res);
+    return response;
+}
