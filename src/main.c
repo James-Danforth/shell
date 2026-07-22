@@ -119,7 +119,7 @@ static int func_lines_count = 0;
 
 // Forward declarations
 static char *expand_variables(const char *line);
-static int execute_line(char *line, bool interactive, bool *ai_loaded);
+int execute_line(char *line, bool interactive, bool *ai_loaded);
 static char *execute_and_capture(const char *cmd);
 static const char *get_temp_dir(void);
 static int get_pid(void);
