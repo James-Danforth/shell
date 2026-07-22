@@ -406,7 +406,7 @@ static int ishell_echo(char **argv, int argc) {
 static int ishell_clear(char **argv, int argc) {
     (void)argv;
     (void)argc;
-    printf("\033[2J\033[H");
+    printf("\033[2J\033[3J\033[H");
     fflush(stdout);
     return 0;
 }
