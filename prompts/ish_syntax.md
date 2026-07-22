@@ -224,6 +224,9 @@ At startup, `ish` populates several default variables:
 - `HOME`: User home directory.
 - `SHELL`: Path to the `ish` executable.
 - `PWD`: Current working directory (updates dynamically on `cd`).
-- `AI_EDIT`: Toggles whether the AI agent is allowed to execute write/edit/compile commands (defaults to `0` for safety/read-only mode. Set `AI_EDIT=1` to allow writing and editing).
+- `AI_EDIT`: Toggles whether the AI agent is allowed to execute write/edit/compile commands:
+  - `0` (Default): Disabled / Read-only safety mode. All AI write commands are blocked.
+  - `1`: Enabled with confirmation. The shell prompts the user for y/n consent before executing write commands.
+  - `2`: Automatically execute write commands without prompting.
 
 It then automatically loads and executes configurations defined in the user's home directory inside **`~/.ishrc`** (e.g. `C:\Users\jpdan\.ishrc` or `/home/username/.ishrc`), allowing users to persist custom aliases, variables, or functions.

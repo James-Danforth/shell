@@ -28,5 +28,6 @@ const char *get_shell_var(const char *name);
 
 void append_to_session_log(const char *cmd, int status, const char *stdout_log, const char *stderr_log);
 char *get_session_log_string(void);
+int execute_line(char *line, bool interactive, bool *ai_loaded);
 
 #endif // AI_H

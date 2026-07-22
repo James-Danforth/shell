@@ -251,14 +251,9 @@ static char *capture_ishell_command(const char *cmd) {
     dup2(fileno(temp_f), 2);
     fclose(temp_f);
 
-    int cmd_argc = 0;
     char *cmd_copy = strdup(cmd);
-    char **cmd_argv = parse_input(cmd_copy, &cmd_argc);
-    int status = 0;
-    if (cmd_argv != NULL) {
-        status = execute_command(cmd_argv, cmd_argc);
-        free_parsed_input(cmd_argv, cmd_argc);
-    }
+    bool sub_ai_loaded = true;
+    int status = execute_line(cmd_copy, false, &sub_ai_loaded);
     free(cmd_copy);
 
     fflush(stdout);
@@ -1192,10 +1187,10 @@ void ai_query(const char *prompt) {
                     bool write_op = is_write_command(cmd);
                     if (write_op) {
                         const char *ai_edit_val = get_shell_var("AI_EDIT");
-                        bool ai_edit_enabled = (ai_edit_val != NULL && strcmp(ai_edit_val, "1") == 0);
-                        if (!ai_edit_enabled) {
+                        int ai_edit_mode = ai_edit_val ? atoi(ai_edit_val) : 0;
+                        if (ai_edit_mode == 0) {
                             printf("\n[IShell Warning]: AI write/edit commands are disabled (AI_EDIT is off).\n");
-                            printf("To allow the AI to edit files, set: AI_EDIT=1\n\n");
+                            printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt) or AI_EDIT=2 (auto-run)\n\n");
                             fflush(stdout);
                             
                             size_t msg_len = strlen(cmd) + 256;
@@ -1204,9 +1199,9 @@ void ai_query(const char *prompt) {
                                 snprintf(cmd_out, msg_len, 
                                          "Observation: Execution of write command '%s' was blocked because write/edit operations "
                                          "are disabled by default (AI_EDIT=0). Please notify the user that they must set AI_EDIT=1 "
-                                         "to enable editing capabilities.", cmd);
+                                         "or AI_EDIT=2 to enable editing capabilities.", cmd);
                             }
-                        } else {
+                        } else if (ai_edit_mode == 1) {
                             printf("[AI requested write command]: %s\n", cmd);
                             printf("Run this write command? (y/n) [y]: ");
                             fflush(stdout);
@@ -1219,6 +1214,10 @@ void ai_query(const char *prompt) {
                             if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
                                 run_cmd = true;
                             }
+                        } else if (ai_edit_mode == 2) {
+                            printf("[AI automatically running write command]: %s\n", cmd);
+                            fflush(stdout);
+                            run_cmd = true;
                         }
                     } else {
                         printf("[AI automatically running read command]: %s\n", cmd);

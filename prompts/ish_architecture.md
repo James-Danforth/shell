@@ -49,7 +49,7 @@ This file documents the internal C codebase architecture of the IShell project. 
   - **Context Gathering**: Automatically appends directory layout and relevant files to the initial user prompt.
   - **Subprocess Curl Invocation**: Securely calls `curl` as an external process via `execute_command()` rather than using the shell-vulnerable `system()`.
   - **Agent Loop**: If the AI response starts with `COMMAND: <cmd>`, the shell runs `<cmd>` automatically (requesting consent for write operations, provided that `AI_EDIT` is enabled), captures output, appends the result to history as an `Observation`, and queries the API again (up to 5 iterations). If the response is `ANSWER: <msg>`, it outputs the final answer and ends.
-  - **Write Command Safety**: Intercepts write/edit commands and blocks them unless the shell variable `AI_EDIT` is set to `1` (which defaults to `0` for read-only safety).
+  - **Write Command Safety**: Intercepts write/edit commands and evaluates the value of `AI_EDIT` (0 = blocked, 1 = prompted for user confirmation, 2 = automatically executed). Defaults to `0` for read-only safety.
   - **Robust Parsing**: `extract_json_text()` parses the response JSON and decodes Unicode escape characters (like `\u003c` -> `<` and `\u003e` -> `>`).
 
 ---

@@ -1424,7 +1424,7 @@ static int execute_subshell(const char *subshell_content, bool interactive, bool
     return status;
 }
 
-static int execute_line(char *line, bool interactive, bool *ai_loaded) {
+int execute_line(char *line, bool interactive, bool *ai_loaded) {
     strip_newline(line);
     
     if (strlen(line) == 0 || line[0] == '#') {
