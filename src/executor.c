@@ -406,18 +406,8 @@ static int ishell_echo(char **argv, int argc) {
 static int ishell_clear(char **argv, int argc) {
     (void)argv;
     (void)argc;
-#ifdef _WIN32
-    HANDLE hStdOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (hStdOut != INVALID_HANDLE_VALUE) {
-        const char *ansi = "\033[2J\033[H";
-        DWORD written;
-        WriteFile(hStdOut, ansi, (DWORD)strlen(ansi), &written, NULL);
-        CloseHandle(hStdOut);
-    }
-#else
     printf("\033[2J\033[H");
     fflush(stdout);
-#endif
     return 0;
 }
 
