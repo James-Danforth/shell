@@ -1197,6 +1197,8 @@ void ai_query(const char *prompt) {
 
                 char *cmd_out = NULL;
                 bool run_cmd = false;
+                const char *ai_out_val = get_shell_var("AI_OUTPUT");
+                int ai_output_mode = (ai_out_val != NULL) ? atoi(ai_out_val) : 0;
 
                 if (already_run) {
                     size_t msg_len = strlen(cmd) + 256;
@@ -1213,9 +1215,6 @@ void ai_query(const char *prompt) {
                         executed_cmds[executed_cmds_count][255] = '\0';
                         executed_cmds_count++;
                     }
-
-                    const char *ai_out_val = get_shell_var("AI_OUTPUT");
-                    int ai_output_mode = (ai_out_val != NULL) ? atoi(ai_out_val) : 0;
 
                     bool write_op = is_write_command(cmd);
                     if (write_op) {
