@@ -28,6 +28,7 @@ x64/
 
 # Sensitive info
 .env
+.ishrc
 
 # Executable
 ish.exe

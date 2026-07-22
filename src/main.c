@@ -599,6 +599,9 @@ static bool parse_func_start(const char *line, char *func_name_out) {
 }
 
 static char *execute_and_capture(const char *cmd) {
+    char saved_cwd[PATH_MAX] = "";
+    getcwd(saved_cwd, sizeof(saved_cwd));
+
     char out_path[PATH_MAX];
     snprintf(out_path, sizeof(out_path), "%s/ish_sub_%d.txt", get_temp_dir(), get_pid());
     
@@ -617,6 +620,14 @@ static char *execute_and_capture(const char *cmd) {
     if (saved_stdout != -1) {
         dup2(saved_stdout, 1);
         close(saved_stdout);
+    }
+
+    if (strlen(saved_cwd) > 0) {
+        #ifdef _WIN32
+        SetCurrentDirectoryA(saved_cwd);
+        #else
+        chdir(saved_cwd);
+        #endif
     }
     
     char *captured = NULL;
@@ -1249,11 +1260,107 @@ cleanup:
     return status;
 }
 
+static void backup_shell_vars(struct shell_var *backup, int *count) {
+    *count = shell_var_count;
+    for (int i = 0; i < shell_var_count; i++) {
+        backup[i].name = strdup(shell_vars[i].name);
+        backup[i].type = shell_vars[i].type;
+        if (shell_vars[i].value) {
+            backup[i].value = strdup(shell_vars[i].value);
+        } else {
+            backup[i].value = NULL;
+        }
+        backup[i].element_count = shell_vars[i].element_count;
+        backup[i].element_capacity = shell_vars[i].element_count;
+        if (shell_vars[i].element_count > 0) {
+            backup[i].elements = malloc(shell_vars[i].element_count * sizeof(struct sub_var));
+            for (int j = 0; j < shell_vars[i].element_count; j++) {
+                backup[i].elements[j].key = strdup(shell_vars[i].elements[j].key);
+                backup[i].elements[j].value = strdup(shell_vars[i].elements[j].value);
+            }
+        } else {
+            backup[i].elements = NULL;
+        }
+    }
+}
+
+static void restore_shell_vars(struct shell_var *backup, int count) {
+    for (int i = 0; i < shell_var_count; i++) {
+        free(shell_vars[i].name);
+        free(shell_vars[i].value);
+        for (int j = 0; j < shell_vars[i].element_count; j++) {
+            free(shell_vars[i].elements[j].key);
+            free(shell_vars[i].elements[j].value);
+        }
+        free(shell_vars[i].elements);
+    }
+    shell_var_count = count;
+    for (int i = 0; i < count; i++) {
+        shell_vars[i] = backup[i];
+    }
+}
+
+static int execute_subshell(const char *subshell_content, bool interactive, bool *ai_loaded) {
+    char saved_cwd[PATH_MAX] = "";
+    getcwd(saved_cwd, sizeof(saved_cwd));
+    
+    struct shell_var backup_vars[MAX_VARS];
+    int backup_count = 0;
+    backup_shell_vars(backup_vars, &backup_count);
+    
+    int status = EXIT_SUCCESS;
+    char *content_copy = strdup(subshell_content);
+    size_t len = strlen(content_copy);
+    char *curr_cmd = content_copy;
+    bool in_double_quote = false;
+    bool in_single_quote = false;
+    
+    for (size_t i = 0; i < len; i++) {
+        char c = content_copy[i];
+        if (c == '"' && !in_single_quote) in_double_quote = !in_double_quote;
+        else if (c == '\'' && !in_double_quote) in_single_quote = !in_single_quote;
+        else if (c == ';' && !in_double_quote && !in_single_quote) {
+            content_copy[i] = '\0';
+            status = execute_line(curr_cmd, interactive, ai_loaded);
+            curr_cmd = content_copy + i + 1;
+        }
+    }
+    if (*curr_cmd != '\0') {
+        status = execute_line(curr_cmd, interactive, ai_loaded);
+    }
+    
+    free(content_copy);
+    
+    if (strlen(saved_cwd) > 0) {
+        #ifdef _WIN32
+        SetCurrentDirectoryA(saved_cwd);
+        #else
+        chdir(saved_cwd);
+        #endif
+    }
+    restore_shell_vars(backup_vars, backup_count);
+    
+    return status;
+}
+
 static int execute_line(char *line, bool interactive, bool *ai_loaded) {
     strip_newline(line);
     
     if (strlen(line) == 0 || line[0] == '#') {
         return EXIT_SUCCESS;
+    }
+
+    char *trimmed_pre = line;
+    while (*trimmed_pre == ' ' || *trimmed_pre == '\t') trimmed_pre++;
+    size_t len_pre = strlen(trimmed_pre);
+    if (len_pre >= 2 && trimmed_pre[0] == '(' && trimmed_pre[len_pre - 1] == ')') {
+        char *sub_content = malloc(len_pre - 1);
+        strncpy(sub_content, trimmed_pre + 1, len_pre - 2);
+        sub_content[len_pre - 2] = '\0';
+        
+        int status = execute_subshell(sub_content, interactive, ai_loaded);
+        free(sub_content);
+        return status;
     }
 
     char *expanded = expand_variables(line);

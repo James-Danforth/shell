@@ -504,6 +504,49 @@ static void append_directory_context(char *context_buf, size_t buf_max, const ch
     }
 }
 
+static void get_exe_dir(char *buf, size_t max_len) {
+#ifdef _WIN32
+    GetModuleFileNameA(NULL, buf, (DWORD)max_len);
+    char *last_slash = strrchr(buf, '\\');
+    if (last_slash != NULL) {
+        *last_slash = '\0';
+    } else {
+        strcpy(buf, ".");
+    }
+#else
+    ssize_t len = readlink("/proc/self/exe", buf, max_len - 1);
+    if (len != -1) {
+        buf[len] = '\0';
+        char *last_slash = strrchr(buf, '/');
+        if (last_slash != NULL) {
+            *last_slash = '\0';
+        } else {
+            strcpy(buf, ".");
+        }
+    } else {
+        strcpy(buf, ".");
+    }
+#endif
+}
+
+static void get_home_dir(char *buf, size_t max_len) {
+    const char *home = NULL;
+#ifdef _WIN32
+    home = getenv("USERPROFILE");
+    if (home == NULL) {
+        home = getenv("HOMEPATH");
+    }
+#else
+    home = getenv("HOME");
+#endif
+    if (home != NULL) {
+        strncpy(buf, home, max_len - 1);
+        buf[max_len - 1] = '\0';
+    } else {
+        strcpy(buf, ".");
+    }
+}
+
 static char * get_api_key(void) {
     const char * envs[] = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_API"};
     for (int i = 0; i < 3; i++) {
@@ -514,6 +557,27 @@ static char * get_api_key(void) {
     }
 
     FILE * f = fopen(".env", "r");
+    if (f == NULL) {
+        char exe_dir[PATH_MAX];
+        get_exe_dir(exe_dir, sizeof(exe_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.env", exe_dir);
+        f = fopen(env_path, "r");
+    }
+    if (f == NULL) {
+        char home_dir[PATH_MAX];
+        get_home_dir(home_dir, sizeof(home_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.env", home_dir);
+        f = fopen(env_path, "r");
+    }
+    if (f == NULL) {
+        char home_dir[PATH_MAX];
+        get_home_dir(home_dir, sizeof(home_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.ishrc", home_dir);
+        f = fopen(env_path, "r");
+    }
     if (f != NULL) {
         char line[512];
         while (fgets(line, sizeof(line), f) != NULL) {
@@ -569,6 +633,27 @@ static char * get_model_name(void) {
     }
 
     FILE * f = fopen(".env", "r");
+    if (f == NULL) {
+        char exe_dir[PATH_MAX];
+        get_exe_dir(exe_dir, sizeof(exe_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.env", exe_dir);
+        f = fopen(env_path, "r");
+    }
+    if (f == NULL) {
+        char home_dir[PATH_MAX];
+        get_home_dir(home_dir, sizeof(home_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.env", home_dir);
+        f = fopen(env_path, "r");
+    }
+    if (f == NULL) {
+        char home_dir[PATH_MAX];
+        get_home_dir(home_dir, sizeof(home_dir));
+        char env_path[PATH_MAX];
+        snprintf(env_path, sizeof(env_path), "%s/.ishrc", home_dir);
+        f = fopen(env_path, "r");
+    }
     if (f != NULL) {
         char line[512];
         while (fgets(line, sizeof(line), f) != NULL) {
