@@ -23,5 +23,7 @@ void ai_query_diagnose(const char *log_content);
  * Cleans up AI history and allocations.
  */
 void ai_cleanup(void);
+void set_shell_var(const char *name, const char *value);
+const char *get_shell_var(const char *name);
 
 #endif // AI_H

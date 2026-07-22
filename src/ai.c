@@ -550,74 +550,74 @@ static void get_home_dir(char *buf, size_t max_len) {
 static char * get_api_key(void) {
     const char * envs[] = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_API"};
     for (int i = 0; i < 3; i++) {
-        const char * val = getenv(envs[i]);
+        const char * val = get_shell_var(envs[i]);
         if (val != NULL && strlen(val) > 0) {
             return strdup(val);
         }
     }
 
-    FILE * f = fopen(".env", "r");
-    if (f == NULL) {
-        char exe_dir[PATH_MAX];
-        get_exe_dir(exe_dir, sizeof(exe_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.env", exe_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f == NULL) {
-        char home_dir[PATH_MAX];
-        get_home_dir(home_dir, sizeof(home_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.env", home_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f == NULL) {
-        char home_dir[PATH_MAX];
-        get_home_dir(home_dir, sizeof(home_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.ishrc", home_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f != NULL) {
-        char line[512];
-        while (fgets(line, sizeof(line), f) != NULL) {
-            char * eq = strchr(line, '=');
-            if (eq != NULL) {
-                *eq = '\0';
-                char * key = line;
-                char * val = eq + 1;
+    char paths[4][PATH_MAX];
+    int path_count = 0;
+    
+    // 1. Current working directory
+    strcpy(paths[path_count++], ".env");
+    
+    // 2. Executable directory
+    char exe_dir[PATH_MAX];
+    get_exe_dir(exe_dir, sizeof(exe_dir));
+    snprintf(paths[path_count++], PATH_MAX, "%s/.env", exe_dir);
+    
+    // 3. Home directory .env
+    char home_dir[PATH_MAX];
+    get_home_dir(home_dir, sizeof(home_dir));
+    snprintf(paths[path_count++], PATH_MAX, "%s/.env", home_dir);
+    
+    // 4. Home directory .ishrc
+    snprintf(paths[path_count++], PATH_MAX, "%s/.ishrc", home_dir);
+    
+    for (int p = 0; p < path_count; p++) {
+        FILE * f = fopen(paths[p], "r");
+        if (f != NULL) {
+            char line[512];
+            while (fgets(line, sizeof(line), f) != NULL) {
+                char * eq = strchr(line, '=');
+                if (eq != NULL) {
+                    *eq = '\0';
+                    char * key = line;
+                    char * val = eq + 1;
 
-                char * hash = strchr(val, '#');
-                if (hash != NULL) {
-                    *hash = '\0';
-                }
+                    char * hash = strchr(val, '#');
+                    if (hash != NULL) {
+                        *hash = '\0';
+                    }
 
-                while (*key == ' ' || *key == '\t') key++;
-                char * end_key = key + strlen(key) - 1;
-                while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
-                    *end_key = '\0';
-                    end_key--;
-                }
+                    while (*key == ' ' || *key == '\t') key++;
+                    char * end_key = key + strlen(key) - 1;
+                    while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
+                        *end_key = '\0';
+                        end_key--;
+                    }
 
-                while (*val == ' ' || *val == '\t') val++;
-                char * end_val = val + strlen(val) - 1;
-                while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
-                    *end_val = '\0';
-                    end_val--;
-                }
-                if (*val == '"' || *val == '\'') {
-                    val++;
-                }
+                    while (*val == ' ' || *val == '\t') val++;
+                    char * end_val = val + strlen(val) - 1;
+                    while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
+                        *end_val = '\0';
+                        end_val--;
+                    }
+                    if (*val == '"' || *val == '\'') {
+                        val++;
+                    }
 
-                if (strcmp(key, "GEMINI_API_KEY") == 0 || 
-                    strcmp(key, "GOOGLE_API_KEY") == 0 || 
-                    strcmp(key, "GOOGLE_API") == 0) {
-                    fclose(f);
-                    return strdup(val);
+                    if (strcmp(key, "GEMINI_API_KEY") == 0 || 
+                        strcmp(key, "GOOGLE_API_KEY") == 0 || 
+                        strcmp(key, "GOOGLE_API") == 0) {
+                        fclose(f);
+                        return strdup(val);
+                    }
                 }
             }
+            fclose(f);
         }
-        fclose(f);
     }
 
     return NULL;
@@ -626,72 +626,72 @@ static char * get_api_key(void) {
 static char * get_model_name(void) {
     const char * envs[] = {"GEMINI_MODEL", "GOOGLE_MODEL"};
     for (int i = 0; i < 2; i++) {
-        const char * val = getenv(envs[i]);
+        const char * val = get_shell_var(envs[i]);
         if (val != NULL && strlen(val) > 0) {
             return strdup(val);
         }
     }
 
-    FILE * f = fopen(".env", "r");
-    if (f == NULL) {
-        char exe_dir[PATH_MAX];
-        get_exe_dir(exe_dir, sizeof(exe_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.env", exe_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f == NULL) {
-        char home_dir[PATH_MAX];
-        get_home_dir(home_dir, sizeof(home_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.env", home_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f == NULL) {
-        char home_dir[PATH_MAX];
-        get_home_dir(home_dir, sizeof(home_dir));
-        char env_path[PATH_MAX];
-        snprintf(env_path, sizeof(env_path), "%s/.ishrc", home_dir);
-        f = fopen(env_path, "r");
-    }
-    if (f != NULL) {
-        char line[512];
-        while (fgets(line, sizeof(line), f) != NULL) {
-            char * eq = strchr(line, '=');
-            if (eq != NULL) {
-                *eq = '\0';
-                char * key = line;
-                char * val = eq + 1;
+    char paths[4][PATH_MAX];
+    int path_count = 0;
+    
+    // 1. Current working directory
+    strcpy(paths[path_count++], ".env");
+    
+    // 2. Executable directory
+    char exe_dir[PATH_MAX];
+    get_exe_dir(exe_dir, sizeof(exe_dir));
+    snprintf(paths[path_count++], PATH_MAX, "%s/.env", exe_dir);
+    
+    // 3. Home directory .env
+    char home_dir[PATH_MAX];
+    get_home_dir(home_dir, sizeof(home_dir));
+    snprintf(paths[path_count++], PATH_MAX, "%s/.env", home_dir);
+    
+    // 4. Home directory .ishrc
+    snprintf(paths[path_count++], PATH_MAX, "%s/.ishrc", home_dir);
+    
+    for (int p = 0; p < path_count; p++) {
+        FILE * f = fopen(paths[p], "r");
+        if (f != NULL) {
+            char line[512];
+            while (fgets(line, sizeof(line), f) != NULL) {
+                char * eq = strchr(line, '=');
+                if (eq != NULL) {
+                    *eq = '\0';
+                    char * key = line;
+                    char * val = eq + 1;
 
-                char * hash = strchr(val, '#');
-                if (hash != NULL) {
-                    *hash = '\0';
-                }
+                    char * hash = strchr(val, '#');
+                    if (hash != NULL) {
+                        *hash = '\0';
+                    }
 
-                while (*key == ' ' || *key == '\t') key++;
-                char * end_key = key + strlen(key) - 1;
-                while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
-                    *end_key = '\0';
-                    end_key--;
-                }
+                    while (*key == ' ' || *key == '\t') key++;
+                    char * end_key = key + strlen(key) - 1;
+                    while (end_key >= key && (*end_key == ' ' || *end_key == '\t' || *end_key == '\r' || *end_key == '\n')) {
+                        *end_key = '\0';
+                        end_key--;
+                    }
 
-                while (*val == ' ' || *val == '\t') val++;
-                char * end_val = val + strlen(val) - 1;
-                while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
-                    *end_val = '\0';
-                    end_val--;
-                }
-                if (*val == '"' || *val == '\'') {
-                    val++;
-                }
+                    while (*val == ' ' || *val == '\t') val++;
+                    char * end_val = val + strlen(val) - 1;
+                    while (end_val >= val && (*end_val == ' ' || *end_val == '\t' || *end_val == '\r' || *end_val == '\n' || *end_val == '"' || *end_val == '\'')) {
+                        *end_val = '\0';
+                        end_val--;
+                    }
+                    if (*val == '"' || *val == '\'') {
+                        val++;
+                    }
 
-                if (strcmp(key, "GEMINI_MODEL") == 0 || strcmp(key, "GOOGLE_MODEL") == 0) {
-                    fclose(f);
-                    return strdup(val);
+                    if (strcmp(key, "GEMINI_MODEL") == 0 || strcmp(key, "GOOGLE_MODEL") == 0) {
+                        fclose(f);
+                        return strdup(val);
+                    }
                 }
             }
+            fclose(f);
         }
-        fclose(f);
     }
 
     return NULL;
@@ -1168,17 +1168,34 @@ void ai_query(const char *prompt) {
 
                     bool write_op = is_write_command(cmd);
                     if (write_op) {
-                        printf("[AI requested write command]: %s\n", cmd);
-                        printf("Run this write command? (y/n) [y]: ");
-                        fflush(stdout);
+                        const char *ai_edit_val = get_shell_var("AI_EDIT");
+                        bool ai_edit_enabled = (ai_edit_val != NULL && strcmp(ai_edit_val, "1") == 0);
+                        if (!ai_edit_enabled) {
+                            printf("\n[IShell Warning]: AI write/edit commands are disabled (AI_EDIT is off).\n");
+                            printf("To allow the AI to edit files, set: AI_EDIT=1\n\n");
+                            fflush(stdout);
+                            
+                            size_t msg_len = strlen(cmd) + 256;
+                            cmd_out = malloc(msg_len);
+                            if (cmd_out != NULL) {
+                                snprintf(cmd_out, msg_len, 
+                                         "Observation: Execution of write command '%s' was blocked because write/edit operations "
+                                         "are disabled by default (AI_EDIT=0). Please notify the user that they must set AI_EDIT=1 "
+                                         "to enable editing capabilities.", cmd);
+                            }
+                        } else {
+                            printf("[AI requested write command]: %s\n", cmd);
+                            printf("Run this write command? (y/n) [y]: ");
+                            fflush(stdout);
 
-                        int choice_char = getchar();
-                        if (choice_char != '\n' && choice_char != EOF) {
-                            int ch;
-                            while ((ch = getchar()) != '\n' && ch != EOF);
-                        }
-                        if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
-                            run_cmd = true;
+                            int choice_char = getchar();
+                            if (choice_char != '\n' && choice_char != EOF) {
+                                int ch;
+                                while ((ch = getchar()) != '\n' && ch != EOF);
+                            }
+                            if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                                run_cmd = true;
+                            }
                         }
                     } else {
                         printf("[AI automatically running read command]: %s\n", cmd);

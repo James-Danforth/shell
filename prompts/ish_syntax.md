@@ -120,3 +120,93 @@ Pipe command outputs or file contents directly into the AI to ask questions abou
 ```bash
 cat scripts/status.ish | ? "Give a one sentence summary of this script"
 ```
+
+---
+
+## 8. Functions
+`ish` supports standard Bash-style function declarations. You can define reusable blocks of commands:
+```bash
+my_function() {
+    echo "Running function with arguments: $1 and $2"
+    echo "Total arguments: $#"
+}
+
+my_function hello world
+```
+- Parameters: Arguments are accessed inside the function using positional parameters `$1`, `$2`, etc.
+- Total Arguments: `$#` contains the number of arguments passed.
+
+---
+
+## 9. Arrays & Dictionaries
+Dynamic array and dictionary structures are natively supported.
+
+### Python-like Arrays
+You can define arrays and assign values to specific indices, including sparse indices:
+```bash
+my_arr = ["first", "second", "third"]
+echo "Whole array: $my_arr"
+echo "Index 0: $my_arr[0]"
+
+# Sparse array assignment
+my_arr[5] = "sparse_item"
+echo "Index 5: $my_arr[5]"
+```
+
+### Python-like Dictionaries
+You can define key-value maps and lookup/update values by keys:
+```bash
+my_dict = {"name": "ish", "type": "shell"}
+echo "Whole dict: $my_dict"
+echo "Name key: $my_dict['name']"
+
+my_dict["version"] = "v3"
+echo "Added key: $my_dict['version']"
+```
+
+---
+
+## 10. Command Substitution
+Allows the output of a command to be captured and substituted inline:
+```bash
+FILES=$(ls)
+echo "Files in directory: $FILES"
+```
+
+---
+
+## 11. Exit Status (`$?`)
+The exit code of the last executed command or pipeline is stored in the special variable `$?`.
+- Success yields `0`.
+- Failure yields non-zero (typically `1` or cmd-specific exit codes).
+```bash
+ls
+echo "Status of successful command: $?"
+
+invalid_cmd
+echo "Status of failed command: $?"
+```
+
+---
+
+## 12. Subshells
+Group commands inside `( ... )` to isolate changes (like variable assignments or working directories) from the parent session:
+```bash
+(cd src; temp_var="hello"; echo "Subshell PWD: $PWD")
+echo "Parent PWD is unchanged: $PWD"
+echo "Parent var is empty: $temp_var"
+```
+
+---
+
+## 13. Shell Startup & `.ishrc` Configuration
+At startup, `ish` populates several default variables:
+- `ISH_VERSION`: The current shell version.
+- `OS`: Current operating system (`Windows_NT` or `Linux`).
+- `USER` / `USERNAME`: Current user.
+- `HOME`: User home directory.
+- `SHELL`: Path to the `ish` executable.
+- `PWD`: Current working directory (updates dynamically on `cd`).
+- `AI_EDIT`: Toggles whether the AI agent is allowed to execute write/edit/compile commands (defaults to `0` for safety/read-only mode. Set `AI_EDIT=1` to allow writing and editing).
+
+It then automatically loads and executes configurations defined in the user's home directory inside **`~/.ishrc`** (e.g. `C:\Users\jpdan\.ishrc` or `/home/username/.ishrc`), allowing users to persist custom aliases, variables, or functions.

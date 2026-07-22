@@ -193,7 +193,7 @@ static void set_shell_var_element(const char *name, const char *key, const char 
     v->element_count++;
 }
 
-static void set_shell_var(const char *name, const char *value) {
+void set_shell_var(const char *name, const char *value) {
     for (int i = 0; i < shell_var_count; i++) {
         if (strcmp(shell_vars[i].name, name) == 0) {
             free(shell_vars[i].value);
@@ -290,7 +290,7 @@ static char *format_var_all(struct shell_var *v) {
     return res;
 }
 
-static const char *get_shell_var(const char *name) {
+const char *get_shell_var(const char *name) {
     for (int i = 0; i < shell_var_count; i++) {
         if (strcmp(shell_vars[i].name, name) == 0) {
             if (shell_vars[i].type == VAR_SCALAR) {
@@ -1700,8 +1700,100 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
     return buf;
 }
 
+static void get_home_dir(char *buf, size_t max_len) {
+    const char *home = NULL;
+#ifdef _WIN32
+    home = getenv("USERPROFILE");
+    if (home == NULL) {
+        home = getenv("HOMEPATH");
+    }
+#else
+    home = getenv("HOME");
+#endif
+    if (home != NULL) {
+        strncpy(buf, home, max_len - 1);
+        buf[max_len - 1] = '\0';
+    } else {
+        strcpy(buf, ".");
+    }
+}
+
+static void init_default_variables(int argc, char **argv) {
+    set_shell_var("ISH_VERSION", "2.0.0");
+#ifdef _WIN32
+    set_shell_var("OS", "Windows_NT");
+#else
+    set_shell_var("OS", "Linux");
+#endif
+
+    const char *user = NULL;
+#ifdef _WIN32
+    user = getenv("USERNAME");
+#else
+    user = getenv("USER");
+#endif
+    if (user != NULL) {
+        set_shell_var("USER", user);
+        set_shell_var("USERNAME", user);
+    }
+
+    char exe_path[PATH_MAX];
+#ifdef _WIN32
+    GetModuleFileNameA(NULL, exe_path, sizeof(exe_path));
+#else
+    ssize_t len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (len != -1) {
+        exe_path[len] = '\0';
+    } else {
+        strcpy(exe_path, argv[0]);
+    }
+#endif
+    set_shell_var("SHELL", exe_path);
+
+    char home_dir[PATH_MAX];
+    get_home_dir(home_dir, sizeof(home_dir));
+    set_shell_var("HOME", home_dir);
+
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) != NULL) {
+        set_shell_var("PWD", cwd);
+    }
+
+    set_shell_var("GEMINI_MODEL", "gemini-1.5-flash");
+    set_shell_var("GEMINI_TEMPERATURE", "0.7");
+    set_shell_var("GEMINI_MAX_TURNS", "64");
+    set_shell_var("ISH_AUTO_DIAGNOSE", "1");
+    set_shell_var("AI_EDIT", "0");
+}
+
+static void source_rc_file(void) {
+    char home_dir[PATH_MAX];
+    get_home_dir(home_dir, sizeof(home_dir));
+    char rc_path[PATH_MAX];
+    snprintf(rc_path, sizeof(rc_path), "%s/.ishrc", home_dir);
+    
+    FILE *f = fopen(rc_path, "r");
+    if (f != NULL) {
+        char line[MAX_LINE];
+        bool ai_loaded = false;
+        while (fgets(line, sizeof(line), f) != NULL) {
+            strip_newline(line);
+            if (strlen(line) == 0 || line[0] == '#') {
+                continue;
+            }
+            execute_line(line, false, &ai_loaded);
+        }
+        fclose(f);
+        if (ai_loaded) {
+            ai_cleanup();
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
+    init_default_variables(argc, argv);
+    source_rc_file();
     FILE *input = stdin;
     bool interactive = true;
 

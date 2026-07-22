@@ -82,6 +82,18 @@ static int ishell_cd(char **argv, int argc) {
         return 1;
     }
 #endif
+
+    extern void set_shell_var(const char *name, const char *value);
+    char new_cwd[4096];
+#ifdef _WIN32
+    if (GetCurrentDirectoryA(sizeof(new_cwd), new_cwd) > 0) {
+        set_shell_var("PWD", new_cwd);
+    }
+#else
+    if (getcwd(new_cwd, sizeof(new_cwd)) != NULL) {
+        set_shell_var("PWD", new_cwd);
+    }
+#endif
     return 0;
 }
 
