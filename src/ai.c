@@ -1359,6 +1359,7 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
     const char *system_prompt = 
         "You are an expert AI code completion assistant inside a text editor.\n"
         "You are given the full text of the file and a query asking for code/text to be inserted.\n"
+        "Please write code matching the file type (inferred from the filename extension). The default language if unspecified or unrecognized should always be the 'ish' shell script code.\n"
         "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
         "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations. "
         "Your output will be dropped directly into the file as is.";

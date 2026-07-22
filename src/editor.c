@@ -21,6 +21,8 @@ struct erow {
     int size;
 };
 
+enum editorMode { MODE_NORMAL, MODE_INSERT, MODE_COMMAND };
+
 struct editorConfig {
     int cx, cy;
     int rowoff;
@@ -32,6 +34,9 @@ struct editorConfig {
     bool modified;
     char *filename;
     char statusmsg[80];
+    enum editorMode mode;
+    char command_buf[80];
+    int command_len;
 #ifndef _WIN32
     struct termios orig_termios;
     bool raw_mode;
@@ -293,10 +298,14 @@ static void editorDrawRows(struct abuf *ab) {
 static void editorDrawStatusBar(struct abuf *ab) {
     abAppend(ab, "\x1b[7m", 4);
     char status[80], rstatus[80];
-    int len = snprintf(status, sizeof(status), "%.20s - %d lines %s",
-        E.filename ? E.filename : "[No Name]", E.numrows,
+    const char *mode_str = "NORMAL";
+    if (E.mode == MODE_INSERT) mode_str = "INSERT";
+    if (E.mode == MODE_COMMAND) mode_str = "COMMAND";
+    
+    int len = snprintf(status, sizeof(status), " %s | %.20s - %d lines %s",
+        mode_str, E.filename ? E.filename : "[No Name]", E.numrows,
         E.modified ? "(modified)" : "");
-    int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d", E.cy + 1, E.numrows);
+    int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d ", E.cy + 1, E.numrows);
     if (len > E.screencols) len = E.screencols;
     abAppend(ab, status, len);
     while (len < E.screencols) {
@@ -313,10 +322,15 @@ static void editorDrawStatusBar(struct abuf *ab) {
 
 static void editorDrawMessageBar(struct abuf *ab) {
     abAppend(ab, "\x1b[K", 3);
-    int msglen = (int)strlen(E.statusmsg);
-    if (msglen > E.screencols) msglen = E.screencols;
-    if (msglen > 0) {
-        abAppend(ab, E.statusmsg, msglen);
+    if (E.mode == MODE_COMMAND) {
+        abAppend(ab, ":", 1);
+        abAppend(ab, E.command_buf, E.command_len);
+    } else {
+        int msglen = (int)strlen(E.statusmsg);
+        if (msglen > E.screencols) msglen = E.screencols;
+        if (msglen > 0) {
+            abAppend(ab, E.statusmsg, msglen);
+        }
     }
 }
 
@@ -331,7 +345,11 @@ static void editorRefreshScreen(void) {
     editorDrawMessageBar(&ab);
     
     char buf[32];
-    snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.cx - E.coloff) + 1);
+    if (E.mode == MODE_COMMAND) {
+        snprintf(buf, sizeof(buf), "\x1b[%d;%dH", E.screenrows + 2, E.command_len + 2);
+    } else {
+        snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.cx - E.coloff) + 1);
+    }
     abAppend(&ab, buf, (int)strlen(buf));
     abAppend(&ab, "\x1b[?25h", 6);
     
@@ -480,103 +498,195 @@ static void handleAIQuery(int start_idx, int end_idx, const char *query) {
 }
 
 static void editorProcessKeypress(void) {
-    static int quit_confirm = 0;
     int c = editorReadKey();
     if (c <= 0) return;
 
-    if (c == CTRL_KEY('q')) {
-        if (E.modified && quit_confirm < 1) {
-            quit_confirm = 1;
-            snprintf(E.statusmsg, sizeof(E.statusmsg), "WARNING! Unsaved changes. Press Ctrl+Q again to force exit.");
-            return;
-        }
-        // Exit alternative screen buffer and show cursor
+    if (E.mode == MODE_COMMAND) {
+        if (c == 27) { // Escape
+            E.mode = MODE_NORMAL;
+            E.command_buf[0] = '\0';
+            E.command_len = 0;
+            E.statusmsg[0] = '\0';
+        } else if (c == '\r' || c == '\n') {
+            // Process command
+            E.command_buf[E.command_len] = '\0';
+            if (strcmp(E.command_buf, "w") == 0) {
+                editorSave();
+            } else if (strcmp(E.command_buf, "q") == 0) {
+                if (E.modified) {
+                    snprintf(E.statusmsg, sizeof(E.statusmsg), "E37: No write since last change (add ! to override)");
+                } else {
+                    // Exit alternative screen buffer and show cursor
 #ifdef _WIN32
-        HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-        if (hOut != INVALID_HANDLE_VALUE) {
-            const char *restore = "\x1b[?1049l\x1b[?25h";
-            DWORD written;
-            WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
-            CloseHandle(hOut);
-        }
+                    HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                    if (hOut != INVALID_HANDLE_VALUE) {
+                        const char *restore = "\x1b[?1049l\x1b[?25h";
+                        DWORD written;
+                        WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
+                        CloseHandle(hOut);
+                    }
 #else
-        write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
-        disableRawMode();
+                    write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
+                    disableRawMode();
 #endif
-        exit(0);
-    }
-
-    quit_confirm = 0; // reset quit confirmation
-
-    if (c == CTRL_KEY('s')) {
-        editorSave();
+                    exit(0);
+                }
+            } else if (strcmp(E.command_buf, "q!") == 0) {
+                // Exit alternative screen buffer and show cursor
+#ifdef _WIN32
+                HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                if (hOut != INVALID_HANDLE_VALUE) {
+                    const char *restore = "\x1b[?1049l\x1b[?25h";
+                    DWORD written;
+                    WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
+                    CloseHandle(hOut);
+                }
+#else
+                write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
+                disableRawMode();
+#endif
+                exit(0);
+            } else if (strcmp(E.command_buf, "wq") == 0 || strcmp(E.command_buf, "x") == 0) {
+                editorSave();
+                // Exit alternative screen buffer and show cursor
+#ifdef _WIN32
+                HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                if (hOut != INVALID_HANDLE_VALUE) {
+                    const char *restore = "\x1b[?1049l\x1b[?25h";
+                    DWORD written;
+                    WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
+                    CloseHandle(hOut);
+                }
+#else
+                write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
+                disableRawMode();
+#endif
+                exit(0);
+            } else {
+                snprintf(E.statusmsg, sizeof(E.statusmsg), "E492: Not an editor command: %s", E.command_buf);
+            }
+            E.mode = MODE_NORMAL;
+            E.command_buf[0] = '\0';
+            E.command_len = 0;
+        } else if (c == 8 || c == 127) { // Backspace
+            if (E.command_len > 0) {
+                E.command_len--;
+                E.command_buf[E.command_len] = '\0';
+            } else {
+                E.mode = MODE_NORMAL;
+                E.statusmsg[0] = '\0';
+            }
+        } else if (c >= 32 && c < 127) {
+            if (E.command_len < (int)sizeof(E.command_buf) - 1) {
+                E.command_buf[E.command_len++] = c;
+                E.command_buf[E.command_len] = '\0';
+            }
+        }
         return;
     }
 
-    switch (c) {
-        case '\r':
-        case '\n': {
-            if (E.cy < E.numrows) {
-                struct erow *row = &E.row[E.cy];
-                // Check if current row contains ?? AI trigger
-                char *first_trigger = strstr(row->chars, "??");
-                if (first_trigger != NULL) {
-                    int start_idx = (int)(first_trigger - row->chars);
-                    char *second_trigger = strstr(first_trigger + 2, "??");
-                    if (second_trigger != NULL) {
-                        // Case A: Inline completion (?? ... ??)
-                        int end_idx = (int)(second_trigger + 2 - row->chars);
-                        int query_len = (int)(second_trigger - (first_trigger + 2));
-                        char *query = malloc(query_len + 1);
-                        strncpy(query, first_trigger + 2, query_len);
-                        query[query_len] = '\0';
-                        
-                        handleAIQuery(start_idx, end_idx, query);
-                        free(query);
-                        break;
-                    } else {
-                        // Case B: Block completion (?? ...)
-                        int query_len = row->size - (start_idx + 2);
-                        char *query = malloc(query_len + 1);
-                        strcpy(query, first_trigger + 2);
-                        
-                        handleAIQuery(start_idx, row->size, query);
-                        free(query);
-                        break;
+    if (E.mode == MODE_NORMAL) {
+        if (c == 'i' || c == 'I') {
+            E.mode = MODE_INSERT;
+            E.statusmsg[0] = '\0';
+            return;
+        }
+        if (c == ':') {
+            E.mode = MODE_COMMAND;
+            E.command_buf[0] = '\0';
+            E.command_len = 0;
+            return;
+        }
+        if (c == 'x') {
+            // Delete character under cursor
+            if (E.cy < E.numrows && E.row[E.cy].size > 0 && E.cx < E.row[E.cy].size) {
+                editorRowDeleteChar(&E.row[E.cy], E.cx);
+            }
+            return;
+        }
+        if (c == 'A' || c == 'B' || c == 'C' || c == 'D') { // Arrow keys
+            editorMoveCursor(c);
+            return;
+        }
+        // Vim motion keys in normal mode
+        if (c == 'h') editorMoveCursor('D');
+        if (c == 'l') editorMoveCursor('C');
+        if (c == 'k') editorMoveCursor('A');
+        if (c == 'j') editorMoveCursor('B');
+        return;
+    }
+
+    if (E.mode == MODE_INSERT) {
+        if (c == 27) { // Escape key
+            E.mode = MODE_NORMAL;
+            return;
+        }
+
+        switch (c) {
+            case '\r':
+            case '\n': {
+                if (E.cy < E.numrows) {
+                    struct erow *row = &E.row[E.cy];
+                    // Check if current row contains ?? AI trigger
+                    char *first_trigger = strstr(row->chars, "??");
+                    if (first_trigger != NULL) {
+                        int start_idx = (int)(first_trigger - row->chars);
+                        char *second_trigger = strstr(first_trigger + 2, "??");
+                        if (second_trigger != NULL) {
+                            // Case A: Inline completion (?? ... ??)
+                            int end_idx = (int)(second_trigger + 2 - row->chars);
+                            int query_len = (int)(second_trigger - (first_trigger + 2));
+                            char *query = malloc(query_len + 1);
+                            strncpy(query, first_trigger + 2, query_len);
+                            query[query_len] = '\0';
+                            
+                            handleAIQuery(start_idx, end_idx, query);
+                            free(query);
+                            break;
+                        } else {
+                            // Case B: Block completion (?? ...)
+                            int query_len = row->size - (start_idx + 2);
+                            char *query = malloc(query_len + 1);
+                            strcpy(query, first_trigger + 2);
+                            
+                            handleAIQuery(start_idx, row->size, query);
+                            free(query);
+                            break;
+                        }
                     }
                 }
+                
+                // Standard Enter key logic
+                if (E.cx == 0) {
+                    editorInsertRow(E.cy, "", 0);
+                    E.cy++;
+                } else {
+                    struct erow *row = &E.row[E.cy];
+                    editorInsertRow(E.cy + 1, &row->chars[E.cx], row->size - E.cx);
+                    row = &E.row[E.cy];
+                    row->size = E.cx;
+                    row->chars[row->size] = '\0';
+                    E.cy++;
+                    E.cx = 0;
+                }
+                break;
             }
-            
-            // Standard Enter key logic
-            if (E.cx == 0) {
-                editorInsertRow(E.cy, "", 0);
-                E.cy++;
-            } else {
-                struct erow *row = &E.row[E.cy];
-                editorInsertRow(E.cy + 1, &row->chars[E.cx], row->size - E.cx);
-                row = &E.row[E.cy];
-                row->size = E.cx;
-                row->chars[row->size] = '\0';
-                E.cy++;
-                E.cx = 0;
-            }
-            break;
+            case 8:    // Backspace
+            case 127:  // DEL key
+                editorDeleteChar();
+                break;
+            case 'A': // Up
+            case 'B': // Down
+            case 'C': // Right
+            case 'D': // Left
+                editorMoveCursor(c);
+                break;
+            default:
+                if (c >= 32 && c < 127) {
+                    editorInsertChar(c);
+                }
+                break;
         }
-        case 8:    // Backspace
-        case 127:  // DEL key
-            editorDeleteChar();
-            break;
-        case 'A': // Up
-        case 'B': // Down
-        case 'C': // Right
-        case 'D': // Left
-            editorMoveCursor(c);
-            break;
-        default:
-            if (c >= 32 && c < 127) {
-                editorInsertChar(c);
-            }
-            break;
     }
 }
 
@@ -590,6 +700,9 @@ static void initEditor(void) {
     E.modified = false;
     E.filename = NULL;
     E.statusmsg[0] = '\0';
+    E.mode = MODE_NORMAL;
+    E.command_buf[0] = '\0';
+    E.command_len = 0;
 #ifndef _WIN32
     E.raw_mode = false;
 #endif
@@ -617,7 +730,7 @@ int launch_editor(const char *filename) {
 #endif
 
     editorOpen(filename);
-    snprintf(E.statusmsg, sizeof(E.statusmsg), "HELP: Ctrl+S = save | Ctrl+Q = quit | ?? <query> = Ask AI");
+    snprintf(E.statusmsg, sizeof(E.statusmsg), "VIM MODE: Press 'i' to insert, ':' to run commands (:w, :q, :wq)");
 
     while (1) {
         editorRefreshScreen();
