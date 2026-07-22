@@ -226,6 +226,34 @@ static bool is_write_command(const char *cmd) {
     return false;
 }
 
+static bool is_delete_command(const char *cmd) {
+    char cmd_lower[512];
+    size_t len = strlen(cmd);
+    if (len >= sizeof(cmd_lower)) {
+        len = sizeof(cmd_lower) - 1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = cmd[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        cmd_lower[i] = c;
+    }
+    cmd_lower[len] = '\0';
+
+    const char *delete_keywords[] = {
+        "rm ", "del ", "rmdir ", "remove ", "delete "
+    };
+    int num_keywords = sizeof(delete_keywords) / sizeof(delete_keywords[0]);
+    for (int i = 0; i < num_keywords; i++) {
+        if (strstr(cmd_lower, delete_keywords[i]) != NULL) {
+            return true;
+        }
+    }
+    if (strcmp(cmd_lower, "rm") == 0 || strcmp(cmd_lower, "del") == 0) {
+        return true;
+    }
+    return false;
+}
+
 static char *capture_ishell_command(const char *cmd) {
     int stdout_fd = dup(1);
     int stderr_fd = dup(2);
@@ -899,12 +927,14 @@ void ai_query(const char *prompt) {
     }
 
     const char *ai_edit_val = get_shell_var("AI_EDIT");
-    bool ai_edit_enabled = (ai_edit_val != NULL && strcmp(ai_edit_val, "1") == 0);
-    char *temp_prompt = malloc(strlen(sys_prompt) + 256);
+    int ai_edit_mode = ai_edit_val ? atoi(ai_edit_val) : 0;
+    char *temp_prompt = malloc(strlen(sys_prompt) + 512);
     if (temp_prompt != NULL) {
         sprintf(temp_prompt, "%s\n\n[Active Session Environment]:\nAI_EDIT is currently set to: %d. "
-                             "(If 1, write and edit commands are fully allowed/unblocked. If 0, write/edit commands are blocked.)", 
-                sys_prompt, ai_edit_enabled ? 1 : 0);
+                             "(0 = write/delete commands are blocked; 1 = prompt user for all writes/deletes; "
+                             "2 = auto-run create/write/edit commands but prompt user for deletes; "
+                             "3 = auto-run all commands without prompting.)", 
+                sys_prompt, ai_edit_mode);
         free(sys_prompt);
         sys_prompt = temp_prompt;
     }
@@ -1188,9 +1218,11 @@ void ai_query(const char *prompt) {
                     if (write_op) {
                         const char *ai_edit_val = get_shell_var("AI_EDIT");
                         int ai_edit_mode = ai_edit_val ? atoi(ai_edit_val) : 0;
-                        if (ai_edit_mode == 0) {
-                            printf("\n[IShell Warning]: AI write/edit commands are disabled (AI_EDIT is off).\n");
-                            printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt) or AI_EDIT=2 (auto-run)\n\n");
+                        bool is_del = is_delete_command(cmd);
+
+                        if (ai_edit_mode <= 0) {
+                            printf("\n[IShell Warning]: AI write/edit/delete commands are disabled (AI_EDIT is off).\n");
+                            printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt all), AI_EDIT=2 (auto-write, prompt-delete), or AI_EDIT=3 (auto-all)\n\n");
                             fflush(stdout);
                             
                             size_t msg_len = strlen(cmd) + 256;
@@ -1198,12 +1230,11 @@ void ai_query(const char *prompt) {
                             if (cmd_out != NULL) {
                                 snprintf(cmd_out, msg_len, 
                                          "Observation: Execution of write command '%s' was blocked because write/edit operations "
-                                         "are disabled by default (AI_EDIT=0). Please notify the user that they must set AI_EDIT=1 "
-                                         "or AI_EDIT=2 to enable editing capabilities.", cmd);
+                                         "are disabled by default (AI_EDIT=0). Please notify the user that they must set AI_EDIT to 1, 2, or 3.", cmd);
                             }
                         } else if (ai_edit_mode == 1) {
-                            printf("[AI requested write command]: %s\n", cmd);
-                            printf("Run this write command? (y/n) [y]: ");
+                            printf("[AI requested command]: %s\n", cmd);
+                            printf("Run this command? (y/n) [y]: ");
                             fflush(stdout);
 
                             int choice_char = getchar();
@@ -1215,7 +1246,26 @@ void ai_query(const char *prompt) {
                                 run_cmd = true;
                             }
                         } else if (ai_edit_mode == 2) {
-                            printf("[AI automatically running write command]: %s\n", cmd);
+                            if (is_del) {
+                                printf("[AI requested delete command]: %s\n", cmd);
+                                printf("Run this delete command? (y/n) [y]: ");
+                                fflush(stdout);
+
+                                int choice_char = getchar();
+                                if (choice_char != '\n' && choice_char != EOF) {
+                                    int ch;
+                                    while ((ch = getchar()) != '\n' && ch != EOF);
+                                }
+                                if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                                    run_cmd = true;
+                                }
+                            } else {
+                                printf("[AI automatically running write command]: %s\n", cmd);
+                                fflush(stdout);
+                                run_cmd = true;
+                            }
+                        } else if (ai_edit_mode >= 3) {
+                            printf("[AI automatically running command]: %s\n", cmd);
                             fflush(stdout);
                             run_cmd = true;
                         }

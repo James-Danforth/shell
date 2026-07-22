@@ -26,6 +26,8 @@ static int ishell_cat(char **argv, int argc);
 static int ishell_echo(char **argv, int argc);
 static int ishell_clear(char **argv, int argc);
 static int ishell_test(char **argv, int argc);
+static int ishell_mv(char **argv, int argc);
+static int ishell_rm(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -45,6 +47,8 @@ static struct builtin builtins[] = {
     {"clear", ishell_clear},
     {"[", ishell_test},
     {"test", ishell_test},
+    {"mv", ishell_mv},
+    {"rm", ishell_rm},
 };
 
 static int num_builtins(void) {
@@ -573,4 +577,31 @@ int execute_command(char **argv, int argc) {
         return 1;
     }
 #endif
+}
+
+static int ishell_mv(char **argv, int argc) {
+    if (argc < 3) {
+        fprintf(stderr, "ishell mv: missing file operand\nTry 'mv <source> <destination>'\n");
+        return 1;
+    }
+    if (rename(argv[1], argv[2]) != 0) {
+        perror("ishell mv error");
+        return 1;
+    }
+    return 0;
+}
+
+static int ishell_rm(char **argv, int argc) {
+    if (argc < 2) {
+        fprintf(stderr, "ishell rm: missing file operand\nTry 'rm <file>'\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (remove(argv[i]) != 0) {
+            fprintf(stderr, "ishell rm: cannot remove '%s': ", argv[i]);
+            perror("");
+            return 1;
+        }
+    }
+    return 0;
 }
