@@ -40,6 +40,25 @@ struct editorConfig {
 
 static struct editorConfig E;
 
+struct abuf {
+    char *b;
+    int len;
+};
+
+#define ABUF_INIT {NULL, 0}
+
+static void abAppend(struct abuf *ab, const char *s, int len) {
+    char *new_b = realloc(ab->b, ab->len + len);
+    if (new_b == NULL) return;
+    memcpy(&new_b[ab->len], s, len);
+    ab->b = new_b;
+    ab->len += len;
+}
+
+static void abFree(struct abuf *ab) {
+    free(ab->b);
+}
+
 #ifndef _WIN32
 static void disableRawMode(void) {
     if (E.raw_mode) {
@@ -239,16 +258,7 @@ static void editorScroll(void) {
     }
 }
 
-static void editorDrawRows(char **ab, int *ab_len, int *ab_cap) {
-    auto void abAppend(const char *s, int len) {
-        if (*ab_len + len >= *ab_cap) {
-            *ab_cap = (*ab_len + len) * 2;
-            *ab = realloc(*ab, *ab_cap);
-        }
-        memcpy(*ab + *ab_len, s, len);
-        *ab_len += len;
-    }
-
+static void editorDrawRows(struct abuf *ab) {
     for (int y = 0; y < E.screenrows; y++) {
         int filerow = y + E.rowoff;
         if (filerow >= E.numrows) {
@@ -259,112 +269,83 @@ static void editorDrawRows(char **ab, int *ab_len, int *ab_cap) {
                 if (welcomelen > E.screencols) welcomelen = E.screencols;
                 int padding = (E.screencols - welcomelen) / 2;
                 if (padding) {
-                    abAppend("~", 1);
+                    abAppend(ab, "~", 1);
                     padding--;
                 }
-                while (padding--) abAppend(" ", 1);
-                abAppend(welcome, welcomelen);
+                while (padding--) abAppend(ab, " ", 1);
+                abAppend(ab, welcome, welcomelen);
             } else {
-                abAppend("~", 1);
+                abAppend(ab, "~", 1);
             }
         } else {
             int len = E.row[filerow].size - E.coloff;
             if (len < 0) len = 0;
             if (len > E.screencols) len = E.screencols;
             if (len > 0) {
-                abAppend(&E.row[filerow].chars[E.coloff], len);
+                abAppend(ab, &E.row[filerow].chars[E.coloff], len);
             }
         }
-        abAppend("\x1b[K", 3);
-        abAppend("\r\n", 2);
+        abAppend(ab, "\x1b[K", 3);
+        abAppend(ab, "\r\n", 2);
     }
 }
 
-static void editorDrawStatusBar(char **ab, int *ab_len, int *ab_cap) {
-    auto void abAppend(const char *s, int len) {
-        if (*ab_len + len >= *ab_cap) {
-            *ab_cap = (*ab_len + len) * 2;
-            *ab = realloc(*ab, *ab_cap);
-        }
-        memcpy(*ab + *ab_len, s, len);
-        *ab_len += len;
-    }
-
-    abAppend("\x1b[7m", 4);
+static void editorDrawStatusBar(struct abuf *ab) {
+    abAppend(ab, "\x1b[7m", 4);
     char status[80], rstatus[80];
     int len = snprintf(status, sizeof(status), "%.20s - %d lines %s",
         E.filename ? E.filename : "[No Name]", E.numrows,
         E.modified ? "(modified)" : "");
     int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d", E.cy + 1, E.numrows);
     if (len > E.screencols) len = E.screencols;
-    abAppend(status, len);
+    abAppend(ab, status, len);
     while (len < E.screencols) {
         if (E.screencols - len == rlen) {
-            abAppend(rstatus, rlen);
+            abAppend(ab, rstatus, rlen);
             break;
         } else {
-            abAppend(" ", 1);
+            abAppend(ab, " ", 1);
             len++;
         }
     }
-    abAppend("\x1b[m\r\n", 5);
+    abAppend(ab, "\x1b[m\r\n", 5);
 }
 
-static void editorDrawMessageBar(char **ab, int *ab_len, int *ab_cap) {
-    auto void abAppend(const char *s, int len) {
-        if (*ab_len + len >= *ab_cap) {
-            *ab_cap = (*ab_len + len) * 2;
-            *ab = realloc(*ab, *ab_cap);
-        }
-        memcpy(*ab + *ab_len, s, len);
-        *ab_len += len;
-    }
-
-    abAppend("\x1b[K", 3);
+static void editorDrawMessageBar(struct abuf *ab) {
+    abAppend(ab, "\x1b[K", 3);
     int msglen = (int)strlen(E.statusmsg);
     if (msglen > E.screencols) msglen = E.screencols;
     if (msglen > 0) {
-        abAppend(E.statusmsg, msglen);
+        abAppend(ab, E.statusmsg, msglen);
     }
 }
 
 static void editorRefreshScreen(void) {
     editorScroll();
-    int cap = 4096;
-    char *ab = malloc(cap);
-    int len = 0;
-    
-    auto void abAppend(const char *s, int l) {
-        if (len + l >= cap) {
-            cap = (len + l) * 2;
-            ab = realloc(ab, cap);
-        }
-        memcpy(ab + len, s, l);
-        len += l;
-    }
+    struct abuf ab = ABUF_INIT;
 
-    abAppend("\x1b[?25l", 6);
-    abAppend("\x1b[H", 3);
-    editorDrawRows(&ab, &len, &cap);
-    editorDrawStatusBar(&ab, &len, &cap);
-    editorDrawMessageBar(&ab, &len, &cap);
+    abAppend(&ab, "\x1b[?25l", 6);
+    abAppend(&ab, "\x1b[H", 3);
+    editorDrawRows(&ab);
+    editorDrawStatusBar(&ab);
+    editorDrawMessageBar(&ab);
     
     char buf[32];
     snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.cx - E.coloff) + 1);
-    abAppend(buf, (int)strlen(buf));
-    abAppend("\x1b[?25h", 6);
+    abAppend(&ab, buf, (int)strlen(buf));
+    abAppend(&ab, "\x1b[?25h", 6);
     
 #ifdef _WIN32
     HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (hOut != INVALID_HANDLE_VALUE) {
         DWORD written;
-        WriteFile(hOut, ab, len, &written, NULL);
+        WriteFile(hOut, ab.b, ab.len, &written, NULL);
         CloseHandle(hOut);
     }
 #else
-    write(STDOUT_FILENO, ab, len);
+    write(STDOUT_FILENO, ab.b, ab.len);
 #endif
-    free(ab);
+    abFree(&ab);
 }
 
 static int editorReadKey(void) {
