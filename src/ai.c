@@ -133,6 +133,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
                  "- Prefer using built-in features and commands of the target language or shell you are writing. For example, if you are writing or proposing commands for 'ish', use the built-in commands listed above. Do not assume GNU/Unix utilities (like 'awk', 'sed', 'grep', 'rm', 'mv') are installed; use 'ish' built-ins instead.\n"
                  "- If writing Python, C, or Java, use their standard library features rather than executing external OS shell commands.\n\n"
                  "Formatting Rules:\n"
+                 "- Do NOT make comparisons to other shells or mention other shells (like bash, zsh, cmd, or powershell) when explaining behaviors or errors. Focus your explanations entirely on the capabilities, syntax, and built-ins of IShell.\n"
                  "- To run a command, reply EXACTLY in the format: COMMAND: <exact_command> (with no quotes, explanations, or formatting).\n"
                  "- To answer the user directly (when no command is needed, or after you have completed running commands), "
                  "do NOT output 'COMMAND: ...' or 'COMMAND: None'. Just write your final response directly to the user.",

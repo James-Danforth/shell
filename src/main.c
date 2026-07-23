@@ -18,6 +18,7 @@
 #include <limits.h>
 #include <termios.h>
 #include <dirent.h>
+#include <sys/ioctl.h>
 #define is_stdin_tty() isatty(STDIN_FILENO)
 #endif
 
@@ -1809,20 +1810,73 @@ static int get_common_prefix_len(void) {
     return common_len;
 }
 
-static void redraw_line(const char *buf, int old_len) {
+static void get_terminal_width(int *cols) {
+    *cols = 80;
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    }
+#else
+    struct winsize w;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
+        *cols = w.ws_col;
+    }
+#endif
+}
+
+static size_t get_prompt_len(void) {
+    if (collecting_loop || collecting_if) {
+        return 2;
+    }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) != NULL) {
+        return strlen(cwd) + 11;
+    }
+    return 8;
+}
+
+static void redraw_line_wrapped(const char *buf, size_t cursor_pos, size_t old_cursor_pos, size_t old_len) {
+    int cols = 80;
+    get_terminal_width(&cols);
+    if (cols <= 0) cols = 80;
+
+    size_t prompt_len = get_prompt_len();
+    
+    int old_cur_offset = (int)(prompt_len + old_cursor_pos);
+    int old_row = old_cur_offset / cols;
+    
+    for (int i = 0; i < old_row; i++) {
+        printf("\x1b[A");
+    }
     printf("\r");
+
     print_prompt();
     printf("%s", buf);
-    int new_len = (int)strlen(buf);
-    if (old_len > new_len) {
-        for (int i = 0; i < old_len - new_len; i++) {
-            putchar(' ');
-        }
-        for (int i = 0; i < old_len - new_len; i++) {
-            putchar('\b');
-        }
+    
+    printf("\x1b[J");
+
+    int total_len = (int)(prompt_len + strlen(buf));
+    int target_offset = (int)(prompt_len + cursor_pos);
+    
+    int total_row = total_len / cols;
+    int target_row = target_offset / cols;
+    int target_col = target_offset % cols;
+
+    int rows_up = total_row - target_row;
+    for (int i = 0; i < rows_up; i++) {
+        printf("\x1b[A");
+    }
+    
+    printf("\r");
+    if (target_col > 0) {
+        printf("\x1b[%dC", target_col);
     }
     fflush(stdout);
+}
+
+static void redraw_line(const char *buf, int old_len) {
+    redraw_line_wrapped(buf, strlen(buf), old_len, old_len);
 }
 
 #define KEY_UP 1001
@@ -2083,35 +2137,32 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
 
         if (ch == KEY_LEFT) {
             if (cursor_pos > 0) {
+                size_t old_cursor_pos = cursor_pos;
                 cursor_pos--;
-                printf("\b");
-                fflush(stdout);
+                redraw_line_wrapped(buf, cursor_pos, old_cursor_pos, len);
             }
             continue;
         }
 
         if (ch == KEY_RIGHT) {
             if (cursor_pos < len) {
-                putchar(buf[cursor_pos]);
+                size_t old_cursor_pos = cursor_pos;
                 cursor_pos++;
-                fflush(stdout);
+                redraw_line_wrapped(buf, cursor_pos, old_cursor_pos, len);
             }
             continue;
         }
 
         if (ch == 8 || ch == 127) {
             if (cursor_pos > 0) {
+                size_t old_cursor_pos = cursor_pos;
+                size_t old_len = len;
                 for (size_t i = cursor_pos - 1; i < len; i++) {
                     buf[i] = buf[i + 1];
                 }
                 len--;
                 cursor_pos--;
-                
-                printf("\b%s ", &buf[cursor_pos]);
-                for (size_t i = len + 1; i > cursor_pos; i--) {
-                    printf("\b");
-                }
-                fflush(stdout);
+                redraw_line_wrapped(buf, cursor_pos, old_cursor_pos, old_len);
             }
             continue;
         }
@@ -2195,20 +2246,18 @@ static char *read_line_with_autocomplete(char *buf, size_t max_len) {
         }
 
         if (ch >= 32 && ch < 127) {
-            for (size_t i = len + 1; i > cursor_pos; i--) {
-                buf[i] = buf[i - 1];
+            if (len < max_len - 1) {
+                size_t old_cursor_pos = cursor_pos;
+                size_t old_len = len;
+                for (size_t i = len + 1; i > cursor_pos; i--) {
+                    buf[i] = buf[i - 1];
+                }
+                buf[cursor_pos] = (char)ch;
+                len++;
+                buf[len] = '\0';
+                cursor_pos++;
+                redraw_line_wrapped(buf, cursor_pos, old_cursor_pos, old_len);
             }
-            buf[cursor_pos] = (char)ch;
-            len++;
-            buf[len] = '\0';
-            
-            printf("%s", &buf[cursor_pos]);
-            cursor_pos++;
-            
-            for (size_t i = len; i > cursor_pos; i--) {
-                printf("\b");
-            }
-            fflush(stdout);
         }
     }
 

@@ -424,7 +424,7 @@ static void query_json(const char *data, const char *arg1, const char *arg2, boo
     }
     
     if (has_arg2 || (total_matches > 0 && data[0] == '[')) {
-        printf("Total matches: %d\n", total_matches);
+        fprintf(stderr, "Total matches: %d\n", total_matches);
     }
 }
 
@@ -533,7 +533,7 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
             if (projection_mode && projected_val != NULL) {
                 printf("%s\n", projected_val);
             } else {
-                printf("%d: %s\n", line_num, line);
+                printf("%s\n", line);
             }
         }
         free(projected_val);
@@ -542,7 +542,7 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
     }
     
     if (!projection_mode) {
-        printf("Total matches: %d\n", matches);
+        fprintf(stderr, "Total matches: %d\n", matches);
     }
     free(data_copy);
 }
