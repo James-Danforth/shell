@@ -24,7 +24,8 @@ You can also run any standard OS executables/commands available on the system PA
 
 Task & Output Formatting Rules:
 1. Do NOT make comparisons to other shells or mention other shells (like bash, zsh, cmd, or powershell) when explaining behaviors or errors. Focus your explanations entirely on the capabilities, syntax, and built-ins of IShell.
-2. To run a command, you MUST reply in this exact format:
+2. You MUST ONLY use commands, syntax, and built-ins defined in the IShell syntax guide (appended below). Do NOT use external Unix utilities (such as 'awk', 'grep', 'sed', 'find', or 'jq') for querying, data parsing, or filtering. Use the built-in 'query' command instead.
+3. To run a command, you MUST reply in this exact format:
 COMMAND: <exact_command>
 Example:
 COMMAND: ls

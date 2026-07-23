@@ -239,3 +239,30 @@ At startup, `ish` populates several default variables:
   - `1`: Suppresses command printing, execution headers, and command outputs, showing only the final AI responses (unless a user prompt is required for consent).
 
 It then automatically loads and executes configurations defined in the user's home directory inside **`~/.ishrc`** (e.g. `C:\Users\jpdan\.ishrc` or `/home/username/.ishrc`), allowing users to persist custom aliases, variables, or functions.
+
+---
+
+## 15. The 'query' Command
+The built-in `query` command is the standard utility for data searching, column extraction, and row filtering in `ish`. It replaces external tools like `grep`, `awk`, or `jq` and supports CSV/TSV, JSON/Python dicts, and general text.
+
+### Modes
+1. **Grep Mode (1 argument)**:
+   `query <pattern> [file]`
+   - Searches the entire line or JSON object/values for `<pattern>` case-insensitively and prints matching lines/objects.
+2. **Projection Mode (1 column/key argument)**:
+   `query <key_or_col_idx> [file]`
+   - Extracts and prints *only* the values of the requested column/key for all records (e.g., `query name users.csv`).
+3. **Filter Mode (2 arguments)**:
+   `query <key_or_col_idx> <pattern> [file]`
+   - Filters the records where the specified column/key value matches `<pattern>`.
+
+### Delimiter & Format Auto-Detection
+- Delimiters (`,`, `:`, `-`, `\t`, `;`, `|`) are auto-detected by scanning character pattern consistency.
+- Input formats (JSON/Dicts vs. Delimited text) are auto-detected.
+- Headers are auto-mapped when filtering by column names.
+
+### Regular Expressions
+- If a pattern is wrapped in forward slashes (e.g., `/^John/` or `/[0-9]+/`), it is evaluated using standard ECMAScript regular expressions case-insensitively.
+
+### Pipeline Chaining
+- Since `query` supports `stdin`, you can chain queries together (e.g., `query city "New York" test_data/users.csv | query name` to extract names of New York users).

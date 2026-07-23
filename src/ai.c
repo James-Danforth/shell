@@ -69,31 +69,51 @@ static char * replace_placeholder(const char * src, const char * placeholder, co
     return result;
 }
 
-static char * load_system_prompt(const char * os_name, const char * cwd) {
-    char * file_content = NULL;
-    FILE * f = fopen("prompts/system_prompt.md", "r");
-    if (f == NULL) {
-        f = fopen("system_prompt.md", "r");
+static char * read_file_to_string(const char * path1, const char * path2) {
+    char * content = NULL;
+    FILE * f = fopen(path1, "r");
+    if (f == NULL && path2 != NULL) {
+        f = fopen(path2, "r");
     }
-
     if (f != NULL) {
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
         if (sz > 0) {
-            file_content = malloc(sz + 1);
-            if (file_content != NULL) {
-                size_t read_bytes = fread(file_content, 1, sz, f);
-                file_content[read_bytes] = '\0';
+            content = malloc(sz + 1);
+            if (content != NULL) {
+                size_t read_bytes = fread(content, 1, sz, f);
+                content[read_bytes] = '\0';
             }
         }
         fclose(f);
     }
+    return content;
+}
+
+static char * load_system_prompt(const char * os_name, const char * cwd) {
+    char * sys_prompt = read_file_to_string("prompts/system_prompt.md", "system_prompt.md");
+    char * syntax_prompt = read_file_to_string("prompts/ish_syntax.md", "ish_syntax.md");
+    
+    char * combined = NULL;
+    if (sys_prompt != NULL) {
+        if (syntax_prompt != NULL) {
+            size_t len = strlen(sys_prompt) + strlen(syntax_prompt) + 64;
+            combined = malloc(len);
+            if (combined != NULL) {
+                snprintf(combined, len, "%s\n\n# IShell Syntax Guide\n\n%s", sys_prompt, syntax_prompt);
+            }
+            free(sys_prompt);
+            free(syntax_prompt);
+        } else {
+            combined = sys_prompt;
+        }
+    }
 
     char * prompt_replaced = NULL;
-    if (file_content != NULL) {
-        char * r1 = replace_placeholder(file_content, "{{OS}}", os_name);
-        free(file_content);
+    if (combined != NULL) {
+        char * r1 = replace_placeholder(combined, "{{OS}}", os_name);
+        free(combined);
         if (r1 != NULL) {
             prompt_replaced = replace_placeholder(r1, "{{CWD}}", cwd);
             free(r1);

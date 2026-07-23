@@ -1841,6 +1841,8 @@ static void redraw_line_wrapped(const char *buf, size_t cursor_pos, size_t old_c
     get_terminal_width(&cols);
     if (cols <= 0) cols = 80;
 
+    printf("\x1b[?25l"); // Hide cursor
+
     size_t prompt_len = get_prompt_len();
     
     int old_cur_offset = (int)(prompt_len + old_cursor_pos);
@@ -1872,6 +1874,8 @@ static void redraw_line_wrapped(const char *buf, size_t cursor_pos, size_t old_c
     if (target_col > 0) {
         printf("\x1b[%dC", target_col);
     }
+    
+    printf("\x1b[?25h"); // Show cursor
     fflush(stdout);
 }
 
