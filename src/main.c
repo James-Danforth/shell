@@ -2639,7 +2639,7 @@ int main(int argc, char **argv) {
                         }
                     }
                     if (ai_loaded) {
-                        ai_query_diagnose(log_content);
+                        ai_query_diagnose_script(log_content, argv[1]);
                     }
                     free(log_content);
                 }

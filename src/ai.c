@@ -917,20 +917,130 @@ void ai_query_with_context(const char *prompt, const char *context) {
     }
 }
 
-void ai_query_diagnose(const char *log_content) {
+static int prompt_user_yn(const char *prompt_msg) {
+    printf("%s", prompt_msg);
+    fflush(stdout);
+#ifdef _WIN32
+    FILE *tty = fopen("CONIN$", "r");
+#else
+    FILE *tty = fopen("/dev/tty", "r");
+#endif
+    if (tty == NULL) {
+        tty = stdin;
+    }
+    char answer[32];
+    if (fgets(answer, sizeof(answer), tty) != NULL) {
+        if (tty != stdin) {
+            fclose(tty);
+        }
+        if (answer[0] == 'y' || answer[0] == 'Y') {
+            return 1;
+        }
+    } else {
+        if (tty != stdin) {
+            fclose(tty);
+        }
+    }
+    return 0;
+}
+
+static char *read_file_to_string_simple(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (f == NULL) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) {
+        fclose(f);
+        return strdup("");
+    }
+    char *content = malloc(sz + 1);
+    if (content != NULL) {
+        size_t rb = fread(content, 1, sz, f);
+        content[rb] = '\0';
+    }
+    fclose(f);
+    return content;
+}
+
+static bool write_string_to_file(const char *path, const char *content) {
+    FILE *f = fopen(path, "w");
+    if (f == NULL) return false;
+    size_t len = strlen(content);
+    size_t wb = fwrite(content, 1, len, f);
+    fclose(f);
+    return wb == len;
+}
+
+void ai_query_diagnose_script(const char *log_content, const char *script_path) {
     size_t new_prompt_len = strlen(log_content) + 512;
     char *new_prompt = malloc(new_prompt_len);
     if (new_prompt != NULL) {
         snprintf(new_prompt, new_prompt_len,
                  "Auto-Diagnostics Context:\n"
-                 "The script encountered a failure during execution. Here are the aggregated execution logs (stdin, stdout, and stderr for commands run):\n"
+                 "The script '%s' encountered a failure during execution. Here are the aggregated execution logs (stdout and stderr for commands run):\n"
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
-                 log_content);
+                 "Please explain what went wrong with the script based on these logs, and suggest the exact correction or fix.",
+                 script_path, log_content);
         ai_query(new_prompt);
         free(new_prompt);
+    }
+
+    if (prompt_user_yn("\nWould you like me to automatically fix this script? [y/n]: ")) {
+        printf("[IShell Auto-Fix]: Generating corrected script...\n");
+        char *current_code = read_file_to_string_simple(script_path);
+        if (current_code == NULL) {
+            printf("[IShell Auto-Fix Error]: Could not read script file '%s'.\n", script_path);
+            return;
+        }
+
+        size_t fix_prompt_len = strlen(current_code) + strlen(log_content) + 1024;
+        char *fix_prompt = malloc(fix_prompt_len);
+        if (fix_prompt != NULL) {
+            snprintf(fix_prompt, fix_prompt_len,
+                     "You are an expert developer fixing a buggy shell script.\n"
+                     "Script path: %s\n"
+                     "Execution log of failure:\n"
+                     "---\n"
+                     "%s\n"
+                     "---\n"
+                     "Current script contents:\n"
+                     "\"\"\"\n"
+                     "%s\n"
+                     "\"\"\"\n\n"
+                     "Please correct the errors and output ONLY the complete, raw corrected script content.\n"
+                     "Do NOT output any markdown code blocks (such as ```bash ... ``` or ```ish ... ```), explanations, notes, or quotes.\n"
+                     "Your entire output will overwrite the original script file directly.",
+                     script_path, log_content, current_code);
+            
+            char *corrected_code = ai_query_raw(fix_prompt);
+            if (corrected_code != NULL) {
+                char *clean_code = corrected_code;
+                if (strncmp(clean_code, "```", 3) == 0) {
+                    char *newline = strchr(clean_code, '\n');
+                    if (newline != NULL) {
+                        clean_code = newline + 1;
+                    }
+                    char *trailing = strstr(clean_code, "```");
+                    if (trailing != NULL) {
+                        *trailing = '\0';
+                    }
+                }
+                
+                if (write_string_to_file(script_path, clean_code)) {
+                    printf("[IShell Auto-Fix]: Script '%s' has been successfully fixed and updated!\n", script_path);
+                } else {
+                    printf("[IShell Auto-Fix Error]: Failed to write corrected code to '%s'.\n", script_path);
+                }
+                free(corrected_code);
+            } else {
+                printf("[IShell Auto-Fix Error]: Failed to generate corrected code from Gemini.\n");
+            }
+            free(fix_prompt);
+        }
+        free(current_code);
     }
 }
 
@@ -1404,7 +1514,8 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
              "You are given the full text of the file and a query asking for code/text to be inserted.\n"
              "Please write code matching the file type (inferred from the filename extension). The default language if unspecified or unrecognized should always be the 'ish' shell script code.\n"
              "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
-             "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations. "
+             "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations.\n"
+             "You must return ONLY pure code or text formatted as a comment for the file's language. If the user asks a question or asks for explanations, you must write those explanations entirely inside comments (using the comment syntax of the file's language, e.g. '#' for ish/python/bash, '//' or '/* ... */' for C/C++, etc.). Do NOT output any raw conversational text that is not commented out.\n"
              "Your output will be dropped directly into the file as is.\n\n"
              "Below is the shell environment, syntax reference, and formatting constraints that you MUST follow if you generate any shell commands or shell scripts:\n\n%s",
              sys_prompt_loaded ? sys_prompt_loaded : "");
@@ -1442,6 +1553,98 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
     fprintf(f, "        { \"text\": \"%s\" }\n", escaped_user);
     free(escaped_user);
     free(user_prompt);
+    
+    fprintf(f, "      ]\n");
+    fprintf(f, "    }\n");
+    fprintf(f, "  ]\n");
+    fprintf(f, "}\n");
+    fclose(f);
+
+    char url[512];
+    snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
+             gemini_model_name, gemini_api_key);
+
+    char data_arg[PATH_MAX + 4];
+    snprintf(data_arg, sizeof(data_arg), "@%s", payload_path);
+
+    int saved_stdout = dup(1);
+    int curl_status = -1;
+    FILE *resp_f = fopen(response_path, "w");
+    if (resp_f != NULL) {
+        dup2(fileno(resp_f), 1);
+        fclose(resp_f);
+        
+        char *curl_argv[] = {
+            "curl", "-s", "-X", "POST", url,
+            "-H", "Content-Type: application/json",
+            "-d", data_arg, NULL
+        };
+        curl_status = execute_command(curl_argv, 9);
+    }
+
+    if (saved_stdout != -1) {
+        dup2(saved_stdout, 1);
+        close(saved_stdout);
+    }
+
+    remove(payload_path);
+
+    if (curl_status != 0) {
+        remove(response_path);
+        return NULL;
+    }
+
+    FILE *rf = fopen(response_path, "r");
+    if (rf == NULL) {
+        return NULL;
+    }
+    fseek(rf, 0, SEEK_END);
+    long sz = ftell(rf);
+    fseek(rf, 0, SEEK_SET);
+    char *json_res = malloc(sz + 1);
+    if (json_res != NULL) {
+        size_t read_bytes = fread(json_res, 1, sz, rf);
+        json_res[read_bytes] = '\0';
+    }
+    fclose(rf);
+    remove(response_path);
+
+    if (json_res == NULL) {
+        return NULL;
+    }
+
+    char *response = extract_json_text(json_res);
+    free(json_res);
+    return response;
+}
+
+char *ai_query_raw(const char *prompt) {
+    if (strlen(gemini_api_key) == 0) {
+        if (!ai_init(NULL)) {
+            return NULL;
+        }
+    }
+    
+    char payload_path[PATH_MAX];
+    char response_path[PATH_MAX];
+    snprintf(payload_path, sizeof(payload_path), "%s/ish_raw_payload.json", get_temp_dir());
+    snprintf(response_path, sizeof(response_path), "%s/ish_raw_response.json", get_temp_dir());
+
+    FILE *f = fopen(payload_path, "w");
+    if (f == NULL) {
+        return NULL;
+    }
+    
+    fprintf(f, "{\n");
+    fprintf(f, "  \"contents\": [\n");
+    fprintf(f, "    {\n");
+    fprintf(f, "      \"role\": \"user\",\n");
+    fprintf(f, "      \"parts\": [\n");
+    
+    char *escaped_user = malloc(strlen(prompt) * 4 + 1);
+    json_escape(escaped_user, prompt, strlen(prompt) * 4 + 1);
+    fprintf(f, "        { \"text\": \"%s\" }\n", escaped_user);
+    free(escaped_user);
     
     fprintf(f, "      ]\n");
     fprintf(f, "    }\n");
