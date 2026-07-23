@@ -1388,21 +1388,38 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
         return NULL;
     }
     
-    const char *system_prompt = 
-        "You are an expert AI code completion assistant inside a text editor.\n"
-        "You are given the full text of the file and a query asking for code/text to be inserted.\n"
-        "Please write code matching the file type (inferred from the filename extension). The default language if unspecified or unrecognized should always be the 'ish' shell script code.\n"
-        "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
-        "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations. "
-        "Your output will be dropped directly into the file as is.";
-        
+    char *sys_prompt_loaded = load_system_prompt(
+#ifdef _WIN32
+        "Windows_NT",
+#else
+        "Linux",
+#endif
+        "."
+    );
+
+    size_t comb_len = (sys_prompt_loaded ? strlen(sys_prompt_loaded) : 0) + 1024;
+    char *combined_instructions = malloc(comb_len);
+    snprintf(combined_instructions, comb_len,
+             "You are an expert AI code completion assistant inside a text editor.\n"
+             "You are given the full text of the file and a query asking for code/text to be inserted.\n"
+             "Please write code matching the file type (inferred from the filename extension). The default language if unspecified or unrecognized should always be the 'ish' shell script code.\n"
+             "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
+             "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations. "
+             "Your output will be dropped directly into the file as is.\n\n"
+             "Below is the shell environment, syntax reference, and formatting constraints that you MUST follow if you generate any shell commands or shell scripts:\n\n%s",
+             sys_prompt_loaded ? sys_prompt_loaded : "");
+
     fprintf(f, "{\n");
     fprintf(f, "  \"systemInstruction\": {\n");
     fprintf(f, "    \"parts\": [\n");
-    char *escaped_sys = malloc(strlen(system_prompt) * 4 + 1);
-    json_escape(escaped_sys, system_prompt, strlen(system_prompt) * 4 + 1);
+    char *escaped_sys = malloc(strlen(combined_instructions) * 4 + 1);
+    json_escape(escaped_sys, combined_instructions, strlen(combined_instructions) * 4 + 1);
     fprintf(f, "      { \"text\": \"%s\" }\n", escaped_sys);
     free(escaped_sys);
+    free(combined_instructions);
+    if (sys_prompt_loaded != NULL) {
+        free(sys_prompt_loaded);
+    }
     fprintf(f, "    ]\n");
     fprintf(f, "  },\n");
     

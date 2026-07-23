@@ -1813,13 +1813,26 @@ static int get_common_prefix_len(void) {
 static void get_terminal_width(int *cols) {
     *cols = 80;
 #ifdef _WIN32
-    CONSOLE_SCREEN_BUFFER_INFO csbi;
-    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
-        *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    HANDLE hCon = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hCon != INVALID_HANDLE_VALUE) {
+        CONSOLE_SCREEN_BUFFER_INFO csbi;
+        if (GetConsoleScreenBufferInfo(hCon, &csbi)) {
+            *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        }
+        CloseHandle(hCon);
+    } else {
+        CONSOLE_SCREEN_BUFFER_INFO csbi;
+        if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+            *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        }
     }
 #else
     struct winsize w;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
+        *cols = w.ws_col;
+    } else if (ioctl(STDERR_FILENO, TIOCGWINSZ, &w) == 0) {
+        *cols = w.ws_col;
+    } else if (ioctl(STDIN_FILENO, TIOCGWINSZ, &w) == 0) {
         *cols = w.ws_col;
     }
 #endif
@@ -1846,7 +1859,7 @@ static void redraw_line_wrapped(const char *buf, size_t cursor_pos, size_t old_c
     size_t prompt_len = get_prompt_len();
     
     int old_cur_offset = (int)(prompt_len + old_cursor_pos);
-    int old_row = old_cur_offset / cols;
+    int old_row = (old_cur_offset > 0) ? (old_cur_offset - 1) / cols : 0;
     
     for (int i = 0; i < old_row; i++) {
         printf("\x1b[A");
@@ -1861,9 +1874,9 @@ static void redraw_line_wrapped(const char *buf, size_t cursor_pos, size_t old_c
     int total_len = (int)(prompt_len + strlen(buf));
     int target_offset = (int)(prompt_len + cursor_pos);
     
-    int total_row = total_len / cols;
-    int target_row = target_offset / cols;
-    int target_col = target_offset % cols;
+    int total_row = (total_len > 0) ? (total_len - 1) / cols : 0;
+    int target_row = (target_offset > 0) ? (target_offset - 1) / cols : 0;
+    int target_col = target_offset - (target_row * cols);
 
     int rows_up = total_row - target_row;
     for (int i = 0; i < rows_up; i++) {
