@@ -1081,20 +1081,35 @@ static char **split_pipeline(const char *line, int *count) {
     
     bool in_double_quote = false;
     bool in_single_quote = false;
+    bool in_ai_query = false;
     
     for (size_t i = 0; i < len; i++) {
         char c = line[i];
-        if (c == '"' && !in_single_quote) {
+        if (c == '?' && !in_double_quote && !in_single_quote) {
+            bool at_segment_start = true;
+            for (size_t k = 0; k < curr_idx; k++) {
+                if (current[k] != ' ' && current[k] != '\t') {
+                    at_segment_start = false;
+                    break;
+                }
+            }
+            if (at_segment_start) {
+                in_ai_query = true;
+            }
+        }
+        
+        if (c == '"' && !in_single_quote && !in_ai_query) {
             in_double_quote = !in_double_quote;
             current[curr_idx++] = c;
-        } else if (c == '\'' && !in_double_quote) {
+        } else if (c == '\'' && !in_double_quote && !in_ai_query) {
             in_single_quote = !in_single_quote;
             current[curr_idx++] = c;
-        } else if (c == '|' && !in_double_quote && !in_single_quote) {
+        } else if (c == '|' && !in_double_quote && !in_single_quote && !in_ai_query) {
             current[curr_idx] = '\0';
             segments[*count] = strdup(current);
             (*count)++;
             curr_idx = 0;
+            in_ai_query = false;
         } else {
             current[curr_idx++] = c;
         }
@@ -1529,6 +1544,58 @@ int execute_line(char *line, bool interactive, bool *ai_loaded) {
 
     char *trimmed_pre = line;
     while (*trimmed_pre == ' ' || *trimmed_pre == '\t') trimmed_pre++;
+
+    // AI Query triggers
+    if (trimmed_pre[0] == '?') {
+        char *prompt = NULL;
+        char *post_cmd = NULL;
+
+        // Check for ?? bookends
+        if (strncmp(trimmed_pre, "??", 2) == 0) {
+            char *closing = strstr(trimmed_pre + 2, "??");
+            if (closing != NULL) {
+                size_t p_len = closing - (trimmed_pre + 2);
+                prompt = malloc(p_len + 1);
+                strncpy(prompt, trimmed_pre + 2, p_len);
+                prompt[p_len] = '\0';
+                
+                post_cmd = strdup(closing + 2);
+            }
+        }
+
+        if (prompt == NULL) {
+            if (strncmp(trimmed_pre, "??", 2) == 0) {
+                prompt = strdup(trimmed_pre + 2);
+            } else {
+                prompt = strdup(trimmed_pre + 1);
+            }
+        }
+
+        if (!(*ai_loaded)) {
+            if (ai_init(NULL)) {
+                *ai_loaded = true;
+            } else {
+                free(prompt);
+                free(post_cmd);
+                return EXIT_FAILURE;
+            }
+        }
+
+        ai_query(prompt);
+        free(prompt);
+
+        int status = EXIT_SUCCESS;
+        if (post_cmd != NULL) {
+            char *trimmed_post = post_cmd;
+            while (*trimmed_post == ' ' || *trimmed_post == '\t') trimmed_post++;
+            if (strlen(trimmed_post) > 0) {
+                status = execute_line(trimmed_post, interactive, ai_loaded);
+            }
+            free(post_cmd);
+        }
+        return status;
+    }
+
     size_t len_pre = strlen(trimmed_pre);
     if (len_pre >= 2 && trimmed_pre[0] == '(' && trimmed_pre[len_pre - 1] == ')') {
         char *sub_content = malloc(len_pre - 1);
