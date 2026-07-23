@@ -423,9 +423,6 @@ static void query_json(const char *data, const char *arg1, const char *arg2, boo
         free(obj_str);
     }
     
-    if (has_arg2 || (total_matches > 0 && data[0] == '[')) {
-        fprintf(stderr, "Total matches: %d\n", total_matches);
-    }
 }
 
 static void query_delimited(const char *data, char delim, const char *arg1, const char *arg2, bool has_arg2) {
@@ -437,19 +434,28 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
     char *headers[100] = {0};
     int header_count = 0;
     bool has_headers = false;
+    char *line_dup_to_free = NULL;
     
-    if (line != NULL) {
-        bool alpha = false;
-        for (int i = 0; line[i] != '\0'; i++) {
-            if ((line[i] >= 'a' && line[i] <= 'z') || (line[i] >= 'A' && line[i] <= 'Z')) {
-                alpha = true;
+    bool is_num = true;
+    for (int i = 0; arg1[i] != '\0'; i++) {
+        if (arg1[i] < '0' || arg1[i] > '9') {
+            is_num = false;
+            break;
+        }
+    }
+
+    if (line != NULL && !is_num) {
+        char *line_dup = strdup(line);
+        header_count = split_fields(line_dup, delim, headers, 100);
+        for (int i = 0; i < header_count; i++) {
+            if (strcmp(headers[i], arg1) == 0) {
+                has_headers = true;
+                line_dup_to_free = line_dup;
                 break;
             }
         }
-        if (alpha) {
-            has_headers = true;
-            char *line_dup = strdup(line);
-            header_count = split_fields(line_dup, delim, headers, 100);
+        if (!has_headers) {
+            free(line_dup);
         }
     }
     
@@ -459,10 +465,6 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
     
     int target_col_idx = -1;
     if (has_arg2) {
-        bool is_num = true;
-        for (int i = 0; arg1[i] != '\0'; i++) {
-            if (arg1[i] < '0' || arg1[i] > '9') is_num = false;
-        }
         if (is_num) {
             target_col_idx = atoi(arg1) - 1;
         } else if (has_headers) {
@@ -474,10 +476,6 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
             }
         }
     } else {
-        bool is_num = true;
-        for (int i = 0; arg1[i] != '\0'; i++) {
-            if (arg1[i] < '0' || arg1[i] > '9') is_num = false;
-        }
         if (is_num) {
             target_col_idx = atoi(arg1) - 1;
         } else if (has_headers) {
@@ -541,8 +539,8 @@ static void query_delimited(const char *data, char delim, const char *arg1, cons
         line = strtok(NULL, "\n");
     }
     
-    if (!projection_mode) {
-        fprintf(stderr, "Total matches: %d\n", matches);
+    if (line_dup_to_free != NULL) {
+        free(line_dup_to_free);
     }
     free(data_copy);
 }
