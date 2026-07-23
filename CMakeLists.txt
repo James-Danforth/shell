@@ -12,6 +12,7 @@ set(SOURCES
     src/executor.c
     src/ai.c
     src/editor.c
+    src/regex_helper.cpp
 )
 
 # Header files
@@ -20,6 +21,7 @@ set(HEADERS
     src/executor.h
     src/ai.h
     src/editor.h
+    src/regex_helper.h
 )
 
 # Define executable as ish

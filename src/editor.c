@@ -497,9 +497,9 @@ static void handleAIQuery(int start_idx, int end_idx, const char *query) {
     E.modified = true;
 }
 
-static void editorProcessKeypress(void) {
+static int editorProcessKeypress(void) {
     int c = editorReadKey();
-    if (c <= 0) return;
+    if (c <= 0) return 0;
 
     if (E.mode == MODE_COMMAND) {
         if (c == 27) { // Escape
@@ -516,52 +516,13 @@ static void editorProcessKeypress(void) {
                 if (E.modified) {
                     snprintf(E.statusmsg, sizeof(E.statusmsg), "E37: No write since last change (add ! to override)");
                 } else {
-                    // Exit alternative screen buffer and show cursor
-#ifdef _WIN32
-                    HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-                    if (hOut != INVALID_HANDLE_VALUE) {
-                        const char *restore = "\x1b[?1049l\x1b[?25h";
-                        DWORD written;
-                        WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
-                        CloseHandle(hOut);
-                    }
-#else
-                    write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
-                    disableRawMode();
-#endif
-                    exit(0);
+                    return 1;
                 }
             } else if (strcmp(E.command_buf, "q!") == 0) {
-                // Exit alternative screen buffer and show cursor
-#ifdef _WIN32
-                HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-                if (hOut != INVALID_HANDLE_VALUE) {
-                    const char *restore = "\x1b[?1049l\x1b[?25h";
-                    DWORD written;
-                    WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
-                    CloseHandle(hOut);
-                }
-#else
-                write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
-                disableRawMode();
-#endif
-                exit(0);
+                return 1;
             } else if (strcmp(E.command_buf, "wq") == 0 || strcmp(E.command_buf, "x") == 0) {
                 editorSave();
-                // Exit alternative screen buffer and show cursor
-#ifdef _WIN32
-                HANDLE hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-                if (hOut != INVALID_HANDLE_VALUE) {
-                    const char *restore = "\x1b[?1049l\x1b[?25h";
-                    DWORD written;
-                    WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
-                    CloseHandle(hOut);
-                }
-#else
-                write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
-                disableRawMode();
-#endif
-                exit(0);
+                return 1;
             } else {
                 snprintf(E.statusmsg, sizeof(E.statusmsg), "E492: Not an editor command: %s", E.command_buf);
             }
@@ -582,44 +543,44 @@ static void editorProcessKeypress(void) {
                 E.command_buf[E.command_len] = '\0';
             }
         }
-        return;
+        return 0;
     }
 
     if (E.mode == MODE_NORMAL) {
         if (c == 'i' || c == 'I') {
             E.mode = MODE_INSERT;
             E.statusmsg[0] = '\0';
-            return;
+            return 0;
         }
         if (c == ':') {
             E.mode = MODE_COMMAND;
             E.command_buf[0] = '\0';
             E.command_len = 0;
-            return;
+            return 0;
         }
         if (c == 'x') {
             // Delete character under cursor
             if (E.cy < E.numrows && E.row[E.cy].size > 0 && E.cx < E.row[E.cy].size) {
                 editorRowDeleteChar(&E.row[E.cy], E.cx);
             }
-            return;
+            return 0;
         }
         if (c == 'A' || c == 'B' || c == 'C' || c == 'D') { // Arrow keys
             editorMoveCursor(c);
-            return;
+            return 0;
         }
         // Vim motion keys in normal mode
         if (c == 'h') editorMoveCursor('D');
         if (c == 'l') editorMoveCursor('C');
         if (c == 'k') editorMoveCursor('A');
         if (c == 'j') editorMoveCursor('B');
-        return;
+        return 0;
     }
 
     if (E.mode == MODE_INSERT) {
         if (c == 27) { // Escape key
             E.mode = MODE_NORMAL;
-            return;
+            return 0;
         }
 
         switch (c) {
@@ -688,6 +649,18 @@ static void editorProcessKeypress(void) {
                 break;
         }
     }
+    return 0;
+}
+
+static void freeEditor(void) {
+    free(E.filename);
+    E.filename = NULL;
+    for (int i = 0; i < E.numrows; i++) {
+        editorFreeRow(&E.row[i]);
+    }
+    free(E.row);
+    E.row = NULL;
+    E.numrows = 0;
 }
 
 static void initEditor(void) {
@@ -734,8 +707,25 @@ int launch_editor(const char *filename) {
 
     while (1) {
         editorRefreshScreen();
-        editorProcessKeypress();
+        if (editorProcessKeypress() == 1) {
+            break;
+        }
     }
 
+    // Exit alternative screen buffer and show cursor
+#ifdef _WIN32
+    hOut = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hOut != INVALID_HANDLE_VALUE) {
+        const char *restore = "\x1b[?1049l\x1b[?25h";
+        DWORD written;
+        WriteFile(hOut, restore, (DWORD)strlen(restore), &written, NULL);
+        CloseHandle(hOut);
+    }
+#else
+    write(STDOUT_FILENO, "\x1b[?1049l\x1b[?25h", 12);
+    disableRawMode();
+#endif
+
+    freeEditor();
     return 0;
 }

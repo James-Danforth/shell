@@ -1,5 +1,6 @@
 #include "executor.h"
 #include "editor.h"
+#include "regex_helper.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,40 +192,388 @@ static int ishell_ls(char **argv, int argc) {
 }
 
 
+static char *read_all_stream(FILE *f, size_t *out_size) {
+    size_t cap = 65536;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+    size_t len = 0;
+    char chunk[8192];
+    while (1) {
+        size_t n = fread(chunk, 1, sizeof(chunk), f);
+        if (n == 0) break;
+        if (len + n >= cap) {
+            cap = (len + n) * 2;
+            char *new_buf = realloc(buf, cap);
+            if (!new_buf) {
+                free(buf);
+                return NULL;
+            }
+            buf = new_buf;
+        }
+        memcpy(buf + len, chunk, n);
+        len += n;
+    }
+    buf[len] = '\0';
+    *out_size = len;
+    return buf;
+}
+
+static char detect_delimiter(const char *data) {
+    char candidates[] = {'\t', ',', ':', ';', '|', '-'};
+    int num_candidates = sizeof(candidates) / sizeof(candidates[0]);
+    int counts[6][5] = {{0}};
+    int line_count = 0;
+    
+    const char *p = data;
+    while (*p != '\0' && line_count < 5) {
+        while (*p != '\0' && *p != '\n' && *p != '\r') {
+            for (int i = 0; i < num_candidates; i++) {
+                if (*p == candidates[i]) {
+                    counts[i][line_count]++;
+                }
+            }
+            p++;
+        }
+        line_count++;
+        if (*p == '\r') p++;
+        if (*p == '\n') p++;
+    }
+    
+    if (line_count == 0) return ' ';
+    
+    for (int i = 0; i < num_candidates; i++) {
+        bool valid = true;
+        int first_count = counts[i][0];
+        if (first_count == 0) continue;
+        for (int j = 1; j < line_count; j++) {
+            if (counts[i][j] != first_count) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) {
+            return candidates[i];
+        }
+    }
+    return ' ';
+}
+
+static bool is_json_format(const char *data) {
+    const char *p = data;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return (*p == '{' || *p == '[');
+}
+
+static int split_fields(char *line, char delim, char **fields, int max_fields) {
+    int count = 0;
+    if (delim == ' ') {
+        char *token = strtok(line, " \t");
+        while (token != NULL && count < max_fields) {
+            fields[count++] = token;
+            token = strtok(NULL, " \t");
+        }
+    } else {
+        char *p = line;
+        fields[count++] = p;
+        while (*p != '\0' && count < max_fields) {
+            if (*p == delim) {
+                *p = '\0';
+                fields[count++] = p + 1;
+            }
+            p++;
+        }
+    }
+    return count;
+}
+
+static bool match_pattern(const char *text, const char *pattern) {
+    size_t pat_len = strlen(pattern);
+    if (pat_len >= 2 && pattern[0] == '/' && pattern[pat_len - 1] == '/') {
+        char *regex_pat = strdup(pattern + 1);
+        regex_pat[pat_len - 2] = '\0';
+        int match = match_regex(regex_pat, text);
+        free(regex_pat);
+        return (match == 1);
+    } else {
+        int t_len = (int)strlen(text);
+        int p_len = (int)pat_len;
+        if (p_len == 0) return true;
+        for (int i = 0; i <= t_len - p_len; i++) {
+            bool match = true;
+            for (int j = 0; j < p_len; j++) {
+                char c1 = text[i + j];
+                char c2 = pattern[j];
+                if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
+                if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
+                if (c1 != c2) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    }
+}
+
+static void query_json(const char *data, const char *arg1, const char *arg2, bool has_arg2) {
+    const char *p = data;
+    int total_matches = 0;
+    
+    while (*p != '\0') {
+        while (*p != '\0' && *p != '{') p++;
+        if (*p == '\0') break;
+        
+        const char *obj_start = p;
+        p++;
+        int depth = 1;
+        while (*p != '\0' && depth > 0) {
+            if (*p == '{') depth++;
+            else if (*p == '}') depth--;
+            p++;
+        }
+        
+        size_t obj_len = p - obj_start;
+        char *obj_str = malloc(obj_len + 1);
+        memcpy(obj_str, obj_start, obj_len);
+        obj_str[obj_len] = '\0';
+        
+        const char *scan = obj_str;
+        bool obj_matched = false;
+        char *projected_value = NULL;
+        
+        while (*scan != '\0') {
+            while (*scan != '\0' && *scan != '"' && *scan != '\'') scan++;
+            if (*scan == '\0') break;
+            
+            char quote = *scan;
+            scan++;
+            const char *key_start = scan;
+            while (*scan != '\0' && *scan != quote) scan++;
+            if (*scan == '\0') break;
+            
+            size_t key_len = scan - key_start;
+            char *key = malloc(key_len + 1);
+            memcpy(key, key_start, key_len);
+            key[key_len] = '\0';
+            scan++;
+            
+            while (*scan != '\0' && (*scan == ' ' || *scan == '\t')) scan++;
+            if (*scan != ':') {
+                free(key);
+                continue;
+            }
+            scan++;
+            
+            while (*scan != '\0' && (*scan == ' ' || *scan == '\t' || *scan == '\r' || *scan == '\n')) scan++;
+            if (*scan == '\0') {
+                free(key);
+                break;
+            }
+            
+            char *value_str = NULL;
+            if (*scan == '"' || *scan == '\'') {
+                char val_quote = *scan;
+                scan++;
+                const char *val_start = scan;
+                while (*scan != '\0' && *scan != val_quote) scan++;
+                size_t val_len = scan - val_start;
+                value_str = malloc(val_len + 1);
+                memcpy(value_str, val_start, val_len);
+                value_str[val_len] = '\0';
+                if (*scan != '\0') scan++;
+            } else {
+                const char *val_start = scan;
+                while (*scan != '\0' && *scan != ',' && *scan != '}' && *scan != ']' && *scan != '\r' && *scan != '\n') scan++;
+                size_t val_len = scan - val_start;
+                while (val_len > 0 && (val_start[val_len - 1] == ' ' || val_start[val_len - 1] == '\t')) val_len--;
+                value_str = malloc(val_len + 1);
+                memcpy(value_str, val_start, val_len);
+                value_str[val_len] = '\0';
+            }
+            
+            if (value_str != NULL) {
+                if (has_arg2) {
+                    if (strcmp(key, arg1) == 0 && match_pattern(value_str, arg2)) {
+                        obj_matched = true;
+                    }
+                } else {
+                    if (strcmp(key, arg1) == 0) {
+                        projected_value = strdup(value_str);
+                        obj_matched = true;
+                    }
+                    if (match_pattern(value_str, arg1)) {
+                        obj_matched = true;
+                    }
+                }
+                free(value_str);
+            }
+            free(key);
+        }
+        
+        if (obj_matched) {
+            total_matches++;
+            if (!has_arg2 && projected_value != NULL) {
+                printf("%s\n", projected_value);
+            } else {
+                printf("%s\n", obj_str);
+            }
+        }
+        free(projected_value);
+        free(obj_str);
+    }
+    
+    if (has_arg2 || (total_matches > 0 && data[0] == '[')) {
+        printf("Total matches: %d\n", total_matches);
+    }
+}
+
+static void query_delimited(const char *data, char delim, const char *arg1, const char *arg2, bool has_arg2) {
+    char *data_copy = strdup(data);
+    char *line = strtok(data_copy, "\n");
+    int line_num = 0;
+    int matches = 0;
+    
+    char *headers[100] = {0};
+    int header_count = 0;
+    bool has_headers = false;
+    
+    if (line != NULL) {
+        bool alpha = false;
+        for (int i = 0; line[i] != '\0'; i++) {
+            if ((line[i] >= 'a' && line[i] <= 'z') || (line[i] >= 'A' && line[i] <= 'Z')) {
+                alpha = true;
+                break;
+            }
+        }
+        if (alpha) {
+            has_headers = true;
+            char *line_dup = strdup(line);
+            header_count = split_fields(line_dup, delim, headers, 100);
+        }
+    }
+    
+    free(data_copy);
+    data_copy = strdup(data);
+    line = strtok(data_copy, "\n");
+    
+    int target_col_idx = -1;
+    if (has_arg2) {
+        bool is_num = true;
+        for (int i = 0; arg1[i] != '\0'; i++) {
+            if (arg1[i] < '0' || arg1[i] > '9') is_num = false;
+        }
+        if (is_num) {
+            target_col_idx = atoi(arg1) - 1;
+        } else if (has_headers) {
+            for (int i = 0; i < header_count; i++) {
+                if (strcmp(headers[i], arg1) == 0) {
+                    target_col_idx = i;
+                    break;
+                }
+            }
+        }
+    } else {
+        bool is_num = true;
+        for (int i = 0; arg1[i] != '\0'; i++) {
+            if (arg1[i] < '0' || arg1[i] > '9') is_num = false;
+        }
+        if (is_num) {
+            target_col_idx = atoi(arg1) - 1;
+        } else if (has_headers) {
+            for (int i = 0; i < header_count; i++) {
+                if (strcmp(headers[i], arg1) == 0) {
+                    target_col_idx = i;
+                    break;
+                }
+            }
+        }
+    }
+    
+    bool projection_mode = (!has_arg2 && target_col_idx != -1);
+    
+    while (line != NULL) {
+        line_num++;
+        size_t rlen = strlen(line);
+        if (rlen > 0 && line[rlen - 1] == '\r') {
+            line[rlen - 1] = '\0';
+        }
+        
+        if (has_headers && line_num == 1) {
+            line = strtok(NULL, "\n");
+            continue;
+        }
+        
+        char *line_dup = strdup(line);
+        char *fields[100] = {0};
+        int field_count = split_fields(line_dup, delim, fields, 100);
+        
+        bool matched = false;
+        char *projected_val = NULL;
+        
+        if (has_arg2) {
+            if (target_col_idx >= 0 && target_col_idx < field_count) {
+                if (match_pattern(fields[target_col_idx], arg2)) {
+                    matched = true;
+                }
+            }
+        } else if (projection_mode) {
+            if (target_col_idx >= 0 && target_col_idx < field_count) {
+                projected_val = strdup(fields[target_col_idx]);
+                matched = true;
+            }
+        } else {
+            if (match_pattern(line, arg1)) {
+                matched = true;
+            }
+        }
+        
+        if (matched) {
+            matches++;
+            if (projection_mode && projected_val != NULL) {
+                printf("%s\n", projected_val);
+            } else {
+                printf("%d: %s\n", line_num, line);
+            }
+        }
+        free(projected_val);
+        free(line_dup);
+        line = strtok(NULL, "\n");
+    }
+    
+    if (!projection_mode) {
+        printf("Total matches: %d\n", matches);
+    }
+    free(data_copy);
+}
+
 static int ishell_query(char **argv, int argc) {
     if (argc < 2) {
         printf("Usage: query <pattern> [filename]\n");
-        printf("   or: query <column_index> <pattern> [filename]\n");
+        printf("   or: query <col_or_key> [filename]\n");
+        printf("   or: query <col_or_key> <pattern> [filename]\n");
         return 1;
     }
 
-    bool first_is_numeric = true;
-    for (size_t i = 0; i < strlen(argv[1]); i++) {
-        if (argv[1][i] < '0' || argv[1][i] > '9') {
-            first_is_numeric = false;
-            break;
-        }
-    }
-
-    int col_idx = -1;
-    const char *pattern = NULL;
+    const char *arg1 = argv[1];
+    const char *arg2 = NULL;
     const char *filename = NULL;
 
     if (argc == 2) {
-        pattern = argv[1];
         filename = NULL;
     } else if (argc == 3) {
-        if (first_is_numeric) {
-            col_idx = atoi(argv[1]);
-            pattern = argv[2];
-            filename = NULL;
-        } else {
-            pattern = argv[1];
+        // Could be (pattern, file) or (col/key, file) or (col/key, pattern)
+        // Check if argv[2] is a file on disk
+        FILE *test_f = fopen(argv[2], "r");
+        if (test_f != NULL) {
+            fclose(test_f);
             filename = argv[2];
+        } else {
+            arg2 = argv[2];
+            filename = NULL;
         }
     } else { // argc >= 4
-        col_idx = atoi(argv[1]);
-        pattern = argv[2];
+        arg2 = argv[2];
         filename = argv[3];
     }
 
@@ -237,116 +586,26 @@ static int ishell_query(char **argv, int argc) {
         }
     }
 
-    char line[1024];
-    int line_num = 0;
-    int matches = 0;
-
-    while (fgets(line, sizeof(line), f) != NULL) {
-        line_num++;
-        int len = (int)strlen(line);
-        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
-            line[len - 1] = '\0';
-            len--;
-        }
-
-        if (col_idx == -1) {
-            // Case-insensitive substring match (grep-like)
-            char *p = line;
-            bool found = false;
-            int pat_len = (int)strlen(pattern);
-            if (pat_len == 0) {
-                found = true;
-            } else {
-                for (int i = 0; i <= len - pat_len; i++) {
-                    bool match = true;
-                    for (int j = 0; j < pat_len; j++) {
-                        char c1 = line[i + j];
-                        char c2 = pattern[j];
-                        if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
-                        if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
-                        if (c1 != c2) {
-                            match = false;
-                            break;
-                        }
-                    }
-                    if (match) {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (found) {
-                printf("%d: %s\n", line_num, line);
-                matches++;
-            }
-        } else {
-            // Case-insensitive column match (awk-like)
-            // Duplicate the line to avoid mutating the original
-#ifdef _WIN32
-            char *line_dup = _strdup(line);
-#else
-            char *line_dup = strdup(line);
-#endif
-            if (line_dup == NULL) {
-                if (filename != NULL) {
-                    fclose(f);
-                }
-                return 1;
-            }
-
-            char *token = strtok(line_dup, " \t,");
-            int curr_col = 0;
-            char *col_val = NULL;
-            while (token != NULL) {
-                curr_col++;
-                if (curr_col == col_idx) {
-                    col_val = token;
-                    break;
-                }
-                token = strtok(NULL, " \t,");
-            }
-
-            if (col_val != NULL) {
-                bool found = false;
-                int pat_len = (int)strlen(pattern);
-                int val_len = (int)strlen(col_val);
-                if (pat_len == 0) {
-                    found = true;
-                } else {
-                    for (int i = 0; i <= val_len - pat_len; i++) {
-                        bool match = true;
-                        for (int j = 0; j < pat_len; j++) {
-                            char c1 = col_val[i + j];
-                            char c2 = pattern[j];
-                            if (c1 >= 'A' && c1 <= 'Z') c1 += 32;
-                            if (c2 >= 'A' && c2 <= 'Z') c2 += 32;
-                            if (c1 != c2) {
-                                match = false;
-                                break;
-                            }
-                        }
-                        if (match) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (found) {
-                    printf("%d (col %d): %s\n", line_num, col_idx, line);
-                    matches++;
-                }
-            }
-            free(line_dup);
-        }
-    }
-
+    size_t data_size = 0;
+    char *data = read_all_stream(f, &data_size);
     if (filename != NULL) {
         fclose(f);
     }
-    printf("Total matches: %d\n", matches);
-    return (matches > 0) ? 0 : 1;
+
+    if (data == NULL) {
+        fprintf(stderr, "ishell: query failed to read input data\n");
+        return 1;
+    }
+
+    if (is_json_format(data)) {
+        query_json(data, arg1, arg2, arg2 != NULL);
+    } else {
+        char delim = detect_delimiter(data);
+        query_delimited(data, delim, arg1, arg2, arg2 != NULL);
+    }
+
+    free(data);
+    return 0;
 }
 
 static int ishell_head(char **argv, int argc) {

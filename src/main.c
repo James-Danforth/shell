@@ -1819,6 +1819,41 @@ char *get_session_log_string(void) {
     return res;
 }
 
+static void get_history_file_path(char *path, size_t max_len) {
+#ifdef _WIN32
+    const char *homedrive = getenv("HOMEDRIVE");
+    const char *homepath = getenv("HOMEPATH");
+    if (homedrive && homepath) {
+        snprintf(path, max_len, "%s%s/.ish_history", homedrive, homepath);
+    } else {
+        const char *userprofile = getenv("USERPROFILE");
+        if (userprofile) {
+            snprintf(path, max_len, "%s/.ish_history", userprofile);
+        } else {
+            snprintf(path, max_len, ".ish_history");
+        }
+    }
+#else
+    const char *home = getenv("HOME");
+    if (home) {
+        snprintf(path, max_len, "%s/.ish_history", home);
+    } else {
+        snprintf(path, max_len, ".ish_history");
+    }
+#endif
+}
+
+static void save_cmd_history(void) {
+    char path[PATH_MAX];
+    get_history_file_path(path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < cmd_history_count; i++) {
+        fprintf(f, "%s\n", cmd_history[i]);
+    }
+    fclose(f);
+}
+
 static void add_to_cmd_history(const char *line) {
     if (strlen(line) == 0) return;
     if (cmd_history_count > 0 && strcmp(cmd_history[cmd_history_count - 1], line) == 0) {
@@ -1832,6 +1867,34 @@ static void add_to_cmd_history(const char *line) {
         cmd_history_count--;
     }
     cmd_history[cmd_history_count++] = strdup(line);
+    save_cmd_history();
+}
+
+static void load_cmd_history(void) {
+    char path[PATH_MAX];
+    get_history_file_path(path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[4096];
+    while (fgets(line, sizeof(line), f) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[len - 1] = '\0';
+            len--;
+        }
+        if (len > 0) {
+            // Add directly to array to avoid re-saving during load
+            if (cmd_history_count >= MAX_HISTORY_LINES) {
+                free(cmd_history[0]);
+                for (int i = 1; i < cmd_history_count; i++) {
+                    cmd_history[i - 1] = cmd_history[i];
+                }
+                cmd_history_count--;
+            }
+            cmd_history[cmd_history_count++] = strdup(line);
+        }
+    }
+    fclose(f);
 }
 
 #define KEY_LEFT 1003
@@ -2200,6 +2263,8 @@ int main(int argc, char **argv) {
     } else {
         if (!is_stdin_tty()) {
             interactive = false;
+        } else {
+            load_cmd_history();
         }
     }
 
