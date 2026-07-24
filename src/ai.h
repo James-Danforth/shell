@@ -15,10 +15,9 @@
  */
 bool ai_init(const char *model_path);
 
-void ai_query(const char *prompt);
+char *ai_query(const char *prompt);
 void ai_query_with_context(const char *prompt, const char *context);
-void ai_query_diagnose_script(const char *log_content, const char *script_path);
-char *ai_query_raw(const char *prompt);
+void ai_query_diagnose(const char *log_content, const char *script_path);
 
 /**
  * Cleans up AI history and allocations.
