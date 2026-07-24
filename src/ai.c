@@ -946,11 +946,12 @@ char *ai_query_diagnose(const char *log_content) {
     return res;
 }
 
-static void ai_query_to_stream(const char *prompt, FILE *stream) {
+static char * ai_query_to_stream(const char *prompt, FILE *stream) {
     if (strlen(gemini_api_key) == 0) {
         fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
-        return;
+        return NULL;
     }
+    char *final_response = NULL;
 
     char cwd[PATH_MAX] = "";
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
@@ -967,7 +968,7 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
     char * sys_prompt = load_system_prompt(os_name, cwd);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\nishell: out of memory allocating system prompt\n");
-        return;
+        return NULL;
     }
 
     const char *ai_edit_val = get_shell_var("AI_EDIT");
@@ -1350,6 +1351,7 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
             }
         } else {
             add_history_message("assistant", response);
+            final_response = strdup(response);
             continue_agent_loop = false;
         }
 
@@ -1357,10 +1359,14 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
     }
 
     free(sys_prompt);
+    return final_response;
 }
 
 void ai_query(const char *prompt) {
-    ai_query_to_stream(prompt, stdout);
+    char *res = ai_query_to_stream(prompt, stdout);
+    if (res != NULL) {
+        free(res);
+    }
 }
 
 void ai_cleanup(void) {

@@ -687,7 +687,7 @@ static char *execute_and_capture(const char *cmd) {
         #ifdef _WIN32
         SetCurrentDirectoryA(saved_cwd);
         #else
-        (void)chdir(saved_cwd);
+        if (chdir(saved_cwd) != 0) { /* Ignore warning */ }
         #endif
     }
     
@@ -1496,8 +1496,9 @@ static void restore_shell_vars(struct shell_var *backup, int count) {
 }
 
 static int execute_subshell(const char *subshell_content, bool interactive, bool *ai_loaded) {
-    char saved_cwd[PATH_MAX] = "";
-    getcwd(saved_cwd, sizeof(saved_cwd));
+    if (getcwd(saved_cwd, sizeof(saved_cwd)) == NULL) {
+        saved_cwd[0] = '\0';
+    }
     
     struct shell_var backup_vars[MAX_VARS];
     int backup_count = 0;
@@ -1530,7 +1531,7 @@ static int execute_subshell(const char *subshell_content, bool interactive, bool
         #ifdef _WIN32
         SetCurrentDirectoryA(saved_cwd);
         #else
-        (void)chdir(saved_cwd);
+        if (chdir(saved_cwd) != 0) { /* Ignore warning */ }
         #endif
     }
     restore_shell_vars(backup_vars, backup_count);
