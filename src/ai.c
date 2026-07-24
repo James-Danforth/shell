@@ -917,78 +917,27 @@ void ai_query_with_context(const char *prompt, const char *context) {
     }
 }
 
-void ai_query_diagnose(const char *log_content, const char *script_path) {
-    size_t new_prompt_len = strlen(log_content) + 1024;
+void ai_query_diagnose(const char *log_content) {
+    size_t new_prompt_len = strlen(log_content) + 512;
     char *new_prompt = malloc(new_prompt_len);
     if (new_prompt != NULL) {
         snprintf(new_prompt, new_prompt_len,
                  "Auto-Diagnostics Context:\n"
-                 "The script file '%s' encountered a failure during execution. Here are the aggregated execution logs (stdin, stdout, and stderr for commands run):\n"
+                 "The script encountered a failure during execution. Here are the aggregated execution logs (stdin, stdout, and stderr for commands run):\n"
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script based on these logs. "
-                 "If there is a code fix, you MUST provide the complete corrected content of '%s' enclosed exactly between [FIX_START] and [FIX_END] tags (e.g. \n"
-                 "[FIX_START]\n"
-                 "# corrected script code here\n"
-                 "[FIX_END]\n"
-                 ").",
-                 script_path ? script_path : "script", log_content, script_path ? script_path : "script");
-        char *answer = ai_query(new_prompt);
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
+                 log_content);
+        ai_query(new_prompt);
         free(new_prompt);
-        
-        if (answer != NULL && script_path != NULL) {
-            char *start_tag = strstr(answer, "[FIX_START]");
-            char *end_tag = strstr(answer, "[FIX_END]");
-            if (start_tag != NULL && end_tag != NULL && end_tag > start_tag) {
-                char *fix_start = start_tag + 11;
-                while (*fix_start == '\n' || *fix_start == '\r') {
-                    fix_start++;
-                }
-                size_t fix_len = end_tag - fix_start;
-                while (fix_len > 0 && (fix_start[fix_len - 1] == '\n' || fix_start[fix_len - 1] == '\r')) {
-                    fix_len--;
-                }
-                
-                char *fix_code = malloc(fix_len + 1);
-                if (fix_code != NULL) {
-                    memcpy(fix_code, fix_start, fix_len);
-                    fix_code[fix_len] = '\0';
-                    
-                    printf("Should I fix it? (y/n): ");
-                    fflush(stdout);
-                    
-                    char choice[32];
-                    if (fgets(choice, sizeof(choice), stdin) != NULL) {
-                        size_t clen = strlen(choice);
-                        while (clen > 0 && (choice[clen - 1] == '\n' || choice[clen - 1] == '\r')) {
-                            choice[clen - 1] = '\0';
-                            clen--;
-                        }
-                        
-                        if (strcmp(choice, "y") == 0 || strcmp(choice, "yes") == 0 || strcmp(choice, "Y") == 0 || strcmp(choice, "YES") == 0) {
-                            FILE *sf = fopen(script_path, "w");
-                            if (sf != NULL) {
-                                fwrite(fix_code, 1, fix_len, sf);
-                                fclose(sf);
-                                printf("Fix applied to '%s' successfully!\n", script_path);
-                            } else {
-                                fprintf(stderr, "Error: Could not open file '%s' for writing.\n", script_path);
-                            }
-                        }
-                    }
-                    free(fix_code);
-                }
-            }
-            free(answer);
-        }
     }
 }
 
-char *ai_query(const char *prompt) {
+void ai_query(const char *prompt) {
     if (strlen(gemini_api_key) == 0) {
         fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
-        return NULL;
+        return;
     }
 
     char cwd[PATH_MAX] = "";
@@ -1006,10 +955,9 @@ char *ai_query(const char *prompt) {
     char * sys_prompt = load_system_prompt(os_name, cwd);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\nishell: out of memory allocating system prompt\n");
-        return NULL;
+        return;
     }
 
-    char *final_answer = NULL;
     const char *ai_edit_val = get_shell_var("AI_EDIT");
     int ai_edit_mode = ai_edit_val ? atoi(ai_edit_val) : 0;
     char *temp_prompt = malloc(strlen(sys_prompt) + 512);
@@ -1410,9 +1358,6 @@ char *ai_query(const char *prompt) {
             }
         } else {
             add_history_message("assistant", response);
-            if (answer_content != NULL) {
-                final_answer = strdup(answer_content);
-            }
             continue_agent_loop = false;
         }
 
@@ -1420,7 +1365,6 @@ char *ai_query(const char *prompt) {
     }
 
     free(sys_prompt);
-    return final_answer;
 }
 
 void ai_cleanup(void) {
