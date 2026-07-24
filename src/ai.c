@@ -36,6 +36,8 @@ static const char * get_temp_dir(void) {
     return tmp;
 }
 
+static void ai_query_to_stream(const char *prompt, FILE *stream);
+
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
     size_t len_placeholder = strlen(placeholder);
@@ -144,7 +146,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
                  "- rm <file>: delete files\n"
                  "- alias [name=val]: define or display command aliases\n"
                  "- unset <var>: delete environment or shell variables\n"
-                 "- edit <file>: open terminal modal text editor with inline '??' AI completions\n"
+                 "- edit <file>: open terminal modal text editor with inline '\?\?' AI completions\n"
                  "- [ or test: portable conditional tests\n"
                  "- help: print help menu\n"
                  "- exit: exit ishell\n"

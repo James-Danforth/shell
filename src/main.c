@@ -659,7 +659,9 @@ static bool parse_func_start(const char *line, char *func_name_out) {
 
 static char *execute_and_capture(const char *cmd) {
     char saved_cwd[PATH_MAX] = "";
-    getcwd(saved_cwd, sizeof(saved_cwd));
+    if (getcwd(saved_cwd, sizeof(saved_cwd)) == NULL) {
+        saved_cwd[0] = '\0';
+    }
 
     char out_path[PATH_MAX];
     snprintf(out_path, sizeof(out_path), "%s/ish_sub_%d.txt", get_temp_dir(), get_pid());
@@ -685,7 +687,7 @@ static char *execute_and_capture(const char *cmd) {
         #ifdef _WIN32
         SetCurrentDirectoryA(saved_cwd);
         #else
-        chdir(saved_cwd);
+        (void)chdir(saved_cwd);
         #endif
     }
     
@@ -1528,7 +1530,7 @@ static int execute_subshell(const char *subshell_content, bool interactive, bool
         #ifdef _WIN32
         SetCurrentDirectoryA(saved_cwd);
         #else
-        chdir(saved_cwd);
+        (void)chdir(saved_cwd);
         #endif
     }
     restore_shell_vars(backup_vars, backup_count);
