@@ -2641,7 +2641,65 @@ int main(int argc, char **argv) {
                         }
                     }
                     if (ai_loaded) {
-                        ai_query_diagnose(log_content);
+                        char *response = ai_query_diagnose(log_content);
+                        if (response != NULL) {
+                            char *fix_ptr = strstr(response, "PROPOSED_FIX:");
+                            if (fix_ptr != NULL) {
+                                char *fn_start = fix_ptr + 13;
+                                while (*fn_start == ' ' || *fn_start == '\t') fn_start++;
+                                char *fn_end = fn_start;
+                                while (*fn_end != '\0' && *fn_end != '\n' && *fn_end != '\r') fn_end++;
+                                
+                                size_t fn_len = fn_end - fn_start;
+                                char *fix_filename = malloc(fn_len + 1);
+                                if (fix_filename != NULL) {
+                                    strncpy(fix_filename, fn_start, fn_len);
+                                    fix_filename[fn_len] = '\0';
+                                    
+                                    char *new_content_start = strstr(fix_ptr, "===NEW_CONTENT===");
+                                    if (new_content_start != NULL) {
+                                        new_content_start += 17;
+                                        if (*new_content_start == '\r') new_content_start++;
+                                        if (*new_content_start == '\n') new_content_start++;
+                                        
+                                        char *new_content_end = strstr(new_content_start, "===END_CONTENT===");
+                                        if (new_content_end != NULL) {
+                                            size_t content_len = new_content_end - new_content_start;
+                                            char *new_content = malloc(content_len + 1);
+                                            if (new_content != NULL) {
+                                                strncpy(new_content, new_content_start, content_len);
+                                                new_content[content_len] = '\0';
+                                                
+                                                fprintf(stderr, "\n[IShell Auto-Diagnostics]: Proposing fix for file '%s'.\n", fix_filename);
+                                                fprintf(stderr, "Apply proposed corrections? (y/n) [y]: ");
+                                                fflush(stderr);
+                                                
+                                                int choice = getchar();
+                                                if (choice != '\n' && choice != EOF) {
+                                                    int ch;
+                                                    while ((ch = getchar()) != '\n' && ch != EOF);
+                                                }
+                                                if (choice == 'y' || choice == 'Y' || choice == '\n') {
+                                                    FILE *fout = fopen(fix_filename, "w");
+                                                    if (fout != NULL) {
+                                                        fwrite(new_content, 1, content_len, fout);
+                                                        fclose(fout);
+                                                        fprintf(stderr, "ishell: Successfully applied fix to '%s'\n\n", fix_filename);
+                                                    } else {
+                                                        fprintf(stderr, "ishell: Error: Failed to open '%s' for writing\n\n", fix_filename);
+                                                    }
+                                                } else {
+                                                    fprintf(stderr, "ishell: Proposed fix cancelled by user.\n\n");
+                                                }
+                                                free(new_content);
+                                            }
+                                        }
+                                    }
+                                    free(fix_filename);
+                                }
+                            }
+                            free(response);
+                        }
                     }
                     free(log_content);
                 }

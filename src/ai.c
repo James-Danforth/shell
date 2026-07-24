@@ -36,7 +36,7 @@ static const char * get_temp_dir(void) {
     return tmp;
 }
 
-static void ai_query_to_stream(const char *prompt, FILE *stream);
+static char * ai_query_to_stream(const char *prompt, FILE *stream);
 
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
@@ -919,9 +919,10 @@ void ai_query_with_context(const char *prompt, const char *context) {
     }
 }
 
-void ai_query_diagnose(const char *log_content) {
-    size_t new_prompt_len = strlen(log_content) + 512;
+char *ai_query_diagnose(const char *log_content) {
+    size_t new_prompt_len = strlen(log_content) + 1024;
     char *new_prompt = malloc(new_prompt_len);
+    char *res = NULL;
     if (new_prompt != NULL) {
         snprintf(new_prompt, new_prompt_len,
                  "Auto-Diagnostics Context:\n"
@@ -929,11 +930,20 @@ void ai_query_diagnose(const char *log_content) {
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.\n\n"
+                 "If the failure is due to a code or syntax issue in a script file, please propose a complete fix for the file. "
+                 "To do this, format your proposal at the very end of your response in this exact block format:\n\n"
+                 "PROPOSED_FIX: <filename>\n"
+                 "===NEW_CONTENT===\n"
+                 "<entire contents of the corrected file here>\n"
+                 "===END_CONTENT===\n\n"
+                 "Ensure there are no conversational remarks, commentary, or descriptions inside the PROPOSED_FIX block; only the raw content of the new corrected script. "
+                 "Do NOT output a PROPOSED_FIX block unless there is a script file that failed and you have a complete replacement for it.",
                  log_content);
-        ai_query_to_stream(new_prompt, stderr);
+        res = ai_query_to_stream(new_prompt, stderr);
         free(new_prompt);
     }
+    return res;
 }
 
 static void ai_query_to_stream(const char *prompt, FILE *stream) {
