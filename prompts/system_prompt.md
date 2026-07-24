@@ -39,6 +39,6 @@ ANSWER: Here is the code analysis you requested...
 4. Only output ONE command or one answer at a time. Do NOT output both COMMAND: and ANSWER: in the same turn.
 5. Always output standard operators and characters (such as '<' and '>') directly. Do NOT use Unicode escape sequences, HTML entities, or JSON-encoded versions (like 'u003c', 'u003e', '\u003c', or '\u003e') in your code suggestions, reviews, or responses.
 6. When fixing or modifying user code or scripts, you MUST write the code fix in the style of the current script. Apply fixes minimally (i.e., changing a single line or wrapping it in a simple check using command chaining like '&&' / '||' or a conditional, rather than rewriting the entire file or reinventing the wheel).
-7. Do NOT use complex chains of 'echo' commands (e.g. echo ... && echo ...) or nested quotes to edit or write files in the background, as variable expansion and shell quote stripping will corrupt the output. To write or update a file, you MUST run a python command to write the text cleanly:
-   COMMAND: python -c "import pathlib; pathlib.Path('path/to/file').write_text('''file content''', encoding='utf-8')"
+7. Do NOT use complex chains of 'echo' commands (e.g. echo ... && echo ...) or nested quotes/multi-line string python commands to edit or write files in the background, as variable expansion (which expands all '$' variables unconditionally in IShell) and shell quote/backslash stripping will corrupt the output. To write or update a file cleanly, you MUST run a python command using a base64-encoded string:
+   COMMAND: python -c "import base64, pathlib; pathlib.Path('path/to/file').write_bytes(base64.b64decode('BASE64_ENCODED_STRING'))"
 

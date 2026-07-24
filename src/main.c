@@ -731,8 +731,40 @@ static char *expand_variables(const char *line) {
     if (!result) return NULL;
     size_t dst = 0;
 
+    bool in_single_quote = false;
+    bool in_double_quote = false;
+
     for (size_t src = 0; line[src] != '\0'; ) {
-        if (line[src] == '$' && line[src + 1] == '(') {
+        if (line[src] == '"' && !in_single_quote) {
+            in_double_quote = !in_double_quote;
+            if (dst >= capacity - 1) {
+                capacity *= 2;
+                result = realloc(result, capacity);
+            }
+            result[dst++] = line[src++];
+            continue;
+        }
+        if (line[src] == '\'' && !in_double_quote) {
+            in_single_quote = !in_single_quote;
+            if (dst >= capacity - 1) {
+                capacity *= 2;
+                result = realloc(result, capacity);
+            }
+            result[dst++] = line[src++];
+            continue;
+        }
+
+        if (line[src] == '\\' && line[src + 1] == '$') {
+            src++; // skip backslash
+            if (dst >= capacity - 1) {
+                capacity *= 2;
+                result = realloc(result, capacity);
+            }
+            result[dst++] = line[src++];
+            continue;
+        }
+
+        if (!in_single_quote && line[src] == '$' && line[src + 1] == '(') {
             src += 2;
             int start_idx = src;
             int depth = 1;
@@ -766,7 +798,7 @@ static char *expand_variables(const char *line) {
                 dst += cap_len;
                 free(captured);
             }
-        } else if (line[src] == '$') {
+        } else if (!in_single_quote && line[src] == '$') {
             src++;
             bool braces = false;
             if (line[src] == '{') {
