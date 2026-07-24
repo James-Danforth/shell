@@ -927,7 +927,8 @@ void ai_query_diagnose(const char *log_content) {
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix. "
+                 "If the fix can be applied by running a shell command (or sequence of commands), you MUST end your response with a new line in the exact format: 'FIX_COMMAND: <command>'.",
                  log_content);
         ai_query(new_prompt);
         free(new_prompt);
@@ -1189,10 +1190,72 @@ void ai_query(const char *prompt) {
             answer_content = response;
         }
 
+        char *fix_cmd = NULL;
+        char *temp_answer_content = NULL;
+        if (answer_content != NULL) {
+            char *fix_ptr = strstr(answer_content, "FIX_COMMAND:");
+            if (fix_ptr != NULL) {
+                const char *cmd_start = fix_ptr + 12;
+                while (*cmd_start == ' ' || *cmd_start == '\t') {
+                    cmd_start++;
+                }
+                
+                size_t cmd_len = strlen(cmd_start);
+                char *extracted = malloc(cmd_len + 1);
+                if (extracted != NULL) {
+                    strcpy(extracted, cmd_start);
+                    while (cmd_len > 0 && (extracted[cmd_len - 1] == ' ' || extracted[cmd_len - 1] == '\t' || 
+                                           extracted[cmd_len - 1] == '\r' || extracted[cmd_len - 1] == '\n')) {
+                        extracted[cmd_len - 1] = '\0';
+                        cmd_len--;
+                    }
+                    fix_cmd = extracted;
+                }
+                
+                size_t prefix_len = fix_ptr - answer_content;
+                temp_answer_content = malloc(prefix_len + 1);
+                if (temp_answer_content != NULL) {
+                    memcpy(temp_answer_content, answer_content, prefix_len);
+                    temp_answer_content[prefix_len] = '\0';
+                    while (prefix_len > 0 && (temp_answer_content[prefix_len - 1] == ' ' || temp_answer_content[prefix_len - 1] == '\t' || 
+                                             temp_answer_content[prefix_len - 1] == '\r' || temp_answer_content[prefix_len - 1] == '\n')) {
+                        temp_answer_content[prefix_len - 1] = '\0';
+                        prefix_len--;
+                    }
+                    answer_content = temp_answer_content;
+                }
+            }
+        }
+
         printf("\n[AI Assistant]:\n");
         if (answer_content != NULL) {
             printf("%s\n\n", answer_content);
             fflush(stdout);
+        }
+
+        if (temp_answer_content != NULL) {
+            free(temp_answer_content);
+        }
+
+        if (fix_cmd != NULL) {
+            printf("Apply fix? (y/n) [y]: ");
+            fflush(stdout);
+            
+            int choice_char = getchar();
+            if (choice_char != '\n' && choice_char != EOF) {
+                int ch;
+                while ((ch = getchar()) != '\n' && ch != EOF);
+            }
+            
+            if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                printf("Executing fix command: %s\n", fix_cmd);
+                fflush(stdout);
+                char *cmd_copy = strdup(fix_cmd);
+                bool sub_ai_loaded = true;
+                execute_line(cmd_copy, true, &sub_ai_loaded);
+                free(cmd_copy);
+            }
+            free(fix_cmd);
         }
 
         if (is_command) {
