@@ -2632,7 +2632,7 @@ int main(int argc, char **argv) {
                     size_t rb = fread(log_content, 1, sz, lf);
                     log_content[rb] = '\0';
                     
-                    printf("\n[IShell Auto-Diagnostics]: Analyzing command failure...\n");
+                    fprintf(stderr, "\n[IShell Auto-Diagnostics]: Analyzing command failure...\n");
                     if (!ai_loaded) {
                         if (ai_init(NULL)) {
                             ai_loaded = true;

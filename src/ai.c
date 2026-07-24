@@ -929,12 +929,12 @@ void ai_query_diagnose(const char *log_content) {
                  "---\n"
                  "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
                  log_content);
-        ai_query(new_prompt);
+        ai_query_to_stream(new_prompt, stderr);
         free(new_prompt);
     }
 }
 
-void ai_query(const char *prompt) {
+static void ai_query_to_stream(const char *prompt, FILE *stream) {
     if (strlen(gemini_api_key) == 0) {
         fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
         return;
@@ -1048,35 +1048,30 @@ void ai_query(const char *prompt) {
             
             int next_idx = i;
             size_t total_size = 0;
-            while (next_idx < history_count) {
-                const char * r = (strcmp(history[next_idx].role, "assistant") == 0) ? "model" : "user";
-                if (strcmp(r, current_role) != 0) {
-                    break;
-                }
-                total_size += strlen(history[next_idx].content) + 4;
+            while (next_idx < history_count && strcmp(history[next_idx].role, history[i].role) == 0) {
+                total_size += strlen(history[next_idx].content) + 64;
                 next_idx++;
             }
-            
-            char * merged_content = malloc(total_size + 1);
-            merged_content[0] = '\0';
-            for (int k = i; k < next_idx; k++) {
-                if (k > i) {
-                    strcat(merged_content, "\n\n");
-                }
-                strcat(merged_content, history[k].content);
+
+            if (!first_content) {
+                fprintf(f, ",\n");
             }
-            
-            char *escaped_content = malloc(strlen(merged_content) * 4 + 1);
-            json_escape(escaped_content, merged_content, strlen(merged_content) * 4 + 1);
-            free(merged_content);
-            
-            fprintf(f, "    %s{\n", first_content ? "" : ",\n");
-            fprintf(f, "      \"role\": \"%s\",\n", current_role);
-            fprintf(f, "      \"parts\": [{ \"text\": \"%s\" }]\n", escaped_content);
-            fprintf(f, "    }");
-            free(escaped_content);
-            
             first_content = false;
+
+            fprintf(f, "    {\n");
+            fprintf(f, "      \"role\": \"%s\",\n", current_role);
+            fprintf(f, "      \"parts\": [\n");
+            
+            for (int k = i; k < next_idx; k++) {
+                char *escaped_content = malloc(strlen(history[k].content) * 4 + 1);
+                json_escape(escaped_content, history[k].content, strlen(history[k].content) * 4 + 1);
+                fprintf(f, "        { \"text\": \"%s\" }%s\n", escaped_content, (k == next_idx - 1) ? "" : ",");
+                free(escaped_content);
+            }
+
+            fprintf(f, "      ]\n");
+            fprintf(f, "    }");
+            
             i = next_idx - 1;
         }
         
@@ -1084,39 +1079,24 @@ void ai_query(const char *prompt) {
         fprintf(f, "}\n");
         fclose(f);
 
-        // Build the URL safely without shell injection risk
-        char url[512];
-        snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
-                 gemini_model_name, gemini_api_key);
+        char curl_cmd[4096];
+#ifdef _WIN32
+        snprintf(curl_cmd, sizeof(curl_cmd),
+                 "curl -s -X POST "
+                 "\"https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s\" "
+                 "-H \"Content-Type: application/json\" "
+                 "-d @\"%s\" -o \"%s\"",
+                 gemini_model_name, gemini_api_key, payload_path, response_path);
+#else
+        snprintf(curl_cmd, sizeof(curl_cmd),
+                 "curl -s -X POST "
+                 "\"https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s\" "
+                 "-H \"Content-Type: application/json\" "
+                 "-d @\"%s\" -o \"%s\" > /dev/null 2>&1",
+                 gemini_model_name, gemini_api_key, payload_path, response_path);
+#endif
 
-        char data_arg[PATH_MAX + 4];
-        snprintf(data_arg, sizeof(data_arg), "@%s", payload_path);
-
-        // Redirect stdout to response_path
-        int saved_stdout = dup(1);
-        int curl_status = -1;
-        FILE *resp_f = fopen(response_path, "w");
-        if (resp_f != NULL) {
-            dup2(fileno(resp_f), 1);
-            fclose(resp_f);
-            
-            // Run curl securely as a direct process
-            char *curl_argv[] = {
-                "curl", "-s", "-X", "POST", url,
-                "-H", "Content-Type: application/json",
-                "-d", data_arg, NULL
-            };
-            curl_status = execute_command(curl_argv, 9);
-        } else {
-            fprintf(stderr, "\nishell: failed to open response file for writing\n");
-        }
-
-        // Restore stdout
-        if (saved_stdout != -1) {
-            dup2(saved_stdout, 1);
-            close(saved_stdout);
-        }
-
+        int curl_status = system(curl_cmd);
         remove(payload_path);
 
         if (curl_status != 0) {
@@ -1189,10 +1169,10 @@ void ai_query(const char *prompt) {
             answer_content = response;
         }
 
-        printf("\n[AI Assistant]:\n");
+        fprintf(stream, "\n[AI Assistant]:\n");
         if (answer_content != NULL) {
-            printf("%s\n\n", answer_content);
-            fflush(stdout);
+            fprintf(stream, "%s\n\n", answer_content);
+            fflush(stream);
         }
 
         if (is_command) {
@@ -1256,9 +1236,9 @@ void ai_query(const char *prompt) {
 
                         if (ai_edit_mode <= 0) {
                             if (ai_output_mode != 1) {
-                                printf("\n[IShell Warning]: AI write/edit/delete commands are disabled (AI_EDIT is off).\n");
-                                printf("To allow the AI to edit files, set: AI_EDIT=1 (prompt all), AI_EDIT=2 (auto-write, prompt-delete), or AI_EDIT=3 (auto-all)\n\n");
-                                fflush(stdout);
+                                fprintf(stream, "\n[IShell Warning]: AI write/edit/delete commands are disabled (AI_EDIT is off).\n");
+                                fprintf(stream, "To allow the AI to edit files, set: AI_EDIT=1 (prompt all), AI_EDIT=2 (auto-write, prompt-delete), or AI_EDIT=3 (auto-all)\n\n");
+                                fflush(stream);
                             }
                             
                             size_t msg_len = strlen(cmd) + 256;
@@ -1269,9 +1249,9 @@ void ai_query(const char *prompt) {
                                          "are disabled by default (AI_EDIT=0). Please notify the user that they must set AI_EDIT to 1, 2, or 3.", cmd);
                             }
                         } else if (ai_edit_mode == 1) {
-                            printf("[AI requested command]: %s\n", cmd);
-                            printf("Run this command? (y/n) [y]: ");
-                            fflush(stdout);
+                            fprintf(stream, "[AI requested command]: %s\n", cmd);
+                            fprintf(stream, "Run this command? (y/n) [y]: ");
+                            fflush(stream);
 
                             int choice_char = getchar();
                             if (choice_char != '\n' && choice_char != EOF) {
@@ -1283,9 +1263,9 @@ void ai_query(const char *prompt) {
                             }
                         } else if (ai_edit_mode == 2) {
                             if (is_del) {
-                                printf("[AI requested delete command]: %s\n", cmd);
-                                printf("Run this delete command? (y/n) [y]: ");
-                                fflush(stdout);
+                                fprintf(stream, "[AI requested delete command]: %s\n", cmd);
+                                fprintf(stream, "Run this delete command? (y/n) [y]: ");
+                                fflush(stream);
 
                                 int choice_char = getchar();
                                 if (choice_char != '\n' && choice_char != EOF) {
@@ -1297,30 +1277,30 @@ void ai_query(const char *prompt) {
                                 }
                             } else {
                                 if (ai_output_mode != 1) {
-                                    printf("[AI automatically running write command]: %s\n", cmd);
-                                    fflush(stdout);
+                                    fprintf(stream, "[AI automatically running write command]: %s\n", cmd);
+                                    fflush(stream);
                                 }
                                 run_cmd = true;
                             }
                         } else if (ai_edit_mode >= 3) {
                             if (ai_output_mode != 1) {
-                                printf("[AI automatically running command]: %s\n", cmd);
-                                fflush(stdout);
+                                fprintf(stream, "[AI automatically running command]: %s\n", cmd);
+                                fflush(stream);
                             }
                             run_cmd = true;
                         }
                     } else {
                         if (ai_output_mode != 1) {
-                            printf("[AI automatically running read command]: %s\n", cmd);
-                            fflush(stdout);
+                            fprintf(stream, "[AI automatically running read command]: %s\n", cmd);
+                            fflush(stream);
                         }
                         run_cmd = true;
                     }
 
                     if (run_cmd) {
                         if (ai_output_mode != 1) {
-                            printf("Executing command...\n");
-                            fflush(stdout);
+                            fprintf(stream, "Executing command...\n");
+                            fflush(stream);
                         }
                         cmd_out = capture_ishell_command(cmd);
                     }
@@ -1331,8 +1311,8 @@ void ai_query(const char *prompt) {
                 if (cmd_out != NULL) {
                     if (!already_run && run_cmd) {
                         if (ai_output_mode != 1) {
-                            printf("--- Command Output ---\n%s\n----------------------\n", cmd_out);
-                            fflush(stdout);
+                            fprintf(stream, "--- Command Output ---\n%s\n----------------------\n", cmd_out);
+                            fflush(stream);
                         }
                     }
 
@@ -1348,7 +1328,7 @@ void ai_query(const char *prompt) {
                         add_history_message("user", "Observation: Command returned no output.");
                     } else {
                         if (ai_output_mode != 1) {
-                            printf("Command execution cancelled.\n\n");
+                            fprintf(stream, "Command execution cancelled.\n\n");
                         }
                         add_history_message("user", "Observation: Command cancelled by user.");
                     }
@@ -1365,6 +1345,10 @@ void ai_query(const char *prompt) {
     }
 
     free(sys_prompt);
+}
+
+void ai_query(const char *prompt) {
+    ai_query_to_stream(prompt, stdout);
 }
 
 void ai_cleanup(void) {
