@@ -253,6 +253,14 @@ static void set_shell_var_element(const char *name, const char *key, const char 
 }
 
 void set_shell_var(const char *name, const char *value) {
+    if (strcmp(name, "AI_EDIT") == 0 || strcmp(name, "AI_OUTPUT") == 0 || strcmp(name, "ISH_AUTO_DIAGNOSE") == 0) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        setenv(name, value, 1);
+#endif
+    }
+
     for (int i = 0; i < shell_var_count; i++) {
         if (strcmp(shell_vars[i].name, name) == 0) {
             free(shell_vars[i].value);
