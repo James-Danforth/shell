@@ -1496,6 +1496,7 @@ static void restore_shell_vars(struct shell_var *backup, int count) {
 }
 
 static int execute_subshell(const char *subshell_content, bool interactive, bool *ai_loaded) {
+    char saved_cwd[PATH_MAX] = "";
     if (getcwd(saved_cwd, sizeof(saved_cwd)) == NULL) {
         saved_cwd[0] = '\0';
     }
