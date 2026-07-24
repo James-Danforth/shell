@@ -1505,7 +1505,9 @@ static void restore_shell_vars(struct shell_var *backup, int count) {
 
 static int execute_subshell(const char *subshell_content, bool interactive, bool *ai_loaded) {
     char saved_cwd[PATH_MAX] = "";
-    getcwd(saved_cwd, sizeof(saved_cwd));
+    if (getcwd(saved_cwd, sizeof(saved_cwd)) == NULL) {
+        saved_cwd[0] = '\0';
+    }
     
     struct shell_var backup_vars[MAX_VARS];
     int backup_count = 0;
@@ -1513,25 +1515,7 @@ static int execute_subshell(const char *subshell_content, bool interactive, bool
     
     int status = EXIT_SUCCESS;
     char *content_copy = strdup(subshell_content);
-    size_t len = strlen(content_copy);
-    char *curr_cmd = content_copy;
-    bool in_double_quote = false;
-    bool in_single_quote = false;
-    
-    for (size_t i = 0; i < len; i++) {
-        char c = content_copy[i];
-        if (c == '"' && !in_single_quote) in_double_quote = !in_double_quote;
-        else if (c == '\'' && !in_double_quote) in_single_quote = !in_single_quote;
-        else if (c == ';' && !in_double_quote && !in_single_quote) {
-            content_copy[i] = '\0';
-            status = execute_line(curr_cmd, interactive, ai_loaded);
-            curr_cmd = content_copy + i + 1;
-        }
-    }
-    if (*curr_cmd != '\0') {
-        status = execute_line(curr_cmd, interactive, ai_loaded);
-    }
-    
+    status = execute_line(content_copy, interactive, ai_loaded);
     free(content_copy);
     
     if (strlen(saved_cwd) > 0) {
@@ -1544,6 +1528,62 @@ static int execute_subshell(const char *subshell_content, bool interactive, bool
     restore_shell_vars(backup_vars, backup_count);
     
     return status;
+}
+
+static char **split_chain(const char *line, int *count, int *ops) {
+    char **segments = malloc(sizeof(char *) * 64);
+    *count = 0;
+
+    size_t len = strlen(line);
+    char *current = malloc(len + 1);
+    size_t curr_idx = 0;
+
+    bool in_double_quote = false;
+    bool in_single_quote = false;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = line[i];
+        if (c == '"' && !in_single_quote) {
+            in_double_quote = !in_double_quote;
+            current[curr_idx++] = c;
+        } else if (c == '\'' && !in_double_quote) {
+            in_single_quote = !in_single_quote;
+            current[curr_idx++] = c;
+        } else if (!in_double_quote && !in_single_quote) {
+            if (c == '&' && i + 1 < len && line[i + 1] == '&') {
+                current[curr_idx] = '\0';
+                segments[*count] = strdup(current);
+                ops[*count] = 1; // &&
+                (*count)++;
+                curr_idx = 0;
+                i++; // skip second &
+            } else if (c == '|' && i + 1 < len && line[i + 1] == '|') {
+                current[curr_idx] = '\0';
+                segments[*count] = strdup(current);
+                ops[*count] = 2; // ||
+                (*count)++;
+                curr_idx = 0;
+                i++; // skip second |
+            } else if (c == ';') {
+                current[curr_idx] = '\0';
+                segments[*count] = strdup(current);
+                ops[*count] = 3; // ;
+                (*count)++;
+                curr_idx = 0;
+            } else {
+                current[curr_idx++] = c;
+            }
+        } else {
+            current[curr_idx++] = c;
+        }
+    }
+
+    current[curr_idx] = '\0';
+    segments[*count] = strdup(current);
+    (*count)++;
+
+    free(current);
+    return segments;
 }
 
 int execute_line(char *line, bool interactive, bool *ai_loaded) {
@@ -1629,6 +1669,52 @@ int execute_line(char *line, bool interactive, bool *ai_loaded) {
         free(expanded);
         return EXIT_SUCCESS;
     }
+
+    int chain_count = 0;
+    int ops[64];
+    char **chain_segs = split_chain(trimmed, &chain_count, ops);
+    if (chain_count > 1) {
+        int last_status = EXIT_SUCCESS;
+        for (int i = 0; i < chain_count; i++) {
+            char *seg = chain_segs[i];
+            while (*seg == ' ' || *seg == '\t') seg++;
+            size_t seg_len = strlen(seg);
+            while (seg_len > 0 && (seg[seg_len - 1] == ' ' || seg[seg_len - 1] == '\t')) {
+                seg[--seg_len] = '\0';
+            }
+            
+            if (strlen(seg) == 0) {
+                continue;
+            }
+
+            if (i > 0) {
+                int prev_op = ops[i - 1];
+                if (prev_op == 1 && last_status != 0) {
+                    continue;
+                }
+                if (prev_op == 2 && last_status == 0) {
+                    continue;
+                }
+            }
+
+            last_status = execute_line(seg, interactive, ai_loaded);
+            if (last_status == -999) {
+                break;
+            }
+        }
+
+        for (int i = 0; i < chain_count; i++) {
+            free(chain_segs[i]);
+        }
+        free(chain_segs);
+        free(expanded);
+        return last_status;
+    }
+
+    for (int i = 0; i < chain_count; i++) {
+        free(chain_segs[i]);
+    }
+    free(chain_segs);
 
     int seg_count = 0;
     char **segments = split_pipeline(trimmed, &seg_count);

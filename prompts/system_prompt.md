@@ -38,3 +38,5 @@ ANSWER: Here is the code analysis you requested...
 3. Do NOT wrap commands or answers in markdown code blocks or quotes unless they are part of the actual code/content.
 4. Only output ONE command or one answer at a time. Do NOT output both COMMAND: and ANSWER: in the same turn.
 5. Always output standard operators and characters (such as '<' and '>') directly. Do NOT use Unicode escape sequences, HTML entities, or JSON-encoded versions (like 'u003c', 'u003e', '\u003c', or '\u003e') in your code suggestions, reviews, or responses.
+6. When fixing or modifying user code or scripts, you MUST write the code fix in the style of the current script. Apply fixes minimally (i.e., changing a single line or wrapping it in a simple check using command chaining like '&&' / '||' or a conditional, rather than rewriting the entire file or reinventing the wheel).
+

@@ -266,3 +266,22 @@ The built-in `query` command is the standard utility for data searching, column 
 
 ### Pipeline Chaining
 - Since `query` supports `stdin`, you can chain queries together (e.g., `query city "New York" test_data/users.csv | query name` to extract names of New York users).
+
+---
+
+## 16. Command Chaining
+Commands can be chained together using standard logical control operators `&&` (execute next command if previous succeeded), `||` (execute next command if previous failed), and `;` (execute next command unconditionally).
+- **`&&` (AND)**: Run the right-hand command only if the left-hand command returns an exit status of `0`.
+  ```bash
+  mkdir build && cd build
+  ```
+- **`||` (OR)**: Run the right-hand command only if the left-hand command returns a non-zero exit status.
+  ```bash
+  [ -d "logs" ] || mkdir logs
+  ```
+- **`;` (Semicolon)**: Run the right-hand command unconditionally regardless of the exit status of the left-hand command.
+  ```bash
+  echo "Command starts"; ls; echo "Command ends"
+  ```
+- **Operator Precedence**: Evaluation flows left-to-right (left-associative), with the execution of each segment depending on the exit status of the chain immediately preceding it. Quotes (single or double) will correctly isolate operators.
+

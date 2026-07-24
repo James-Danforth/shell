@@ -153,6 +153,7 @@ static char * load_system_prompt(const char * os_name, const char * cwd) {
                  "You can also run any standard OS executables/commands available on the system PATH.\n\n"
                  "Language & Built-in Code Guidelines:\n"
                  "- Prefer using built-in features and commands of the target language or shell you are writing. For example, if you are writing or proposing commands for 'ish', use the built-in commands listed above. Do not assume GNU/Unix utilities (like 'awk', 'sed', 'grep', 'rm', 'mv') are installed; use 'ish' built-ins instead.\n"
+                 "- When fixing or modifying user code or scripts, you MUST write the code fix in the style of the current script. Apply fixes minimally (i.e. changing a single line or wrapping it in a simple check, rather than rewriting the entire file/reinventing the wheel).\n"
                  "- If writing Python, C, or Java, use their standard library features rather than executing external OS shell commands.\n\n"
                  "Formatting Rules:\n"
                  "- Do NOT make comparisons to other shells or mention other shells (like bash, zsh, cmd, or powershell) when explaining behaviors or errors. Focus your explanations entirely on the capabilities, syntax, and built-ins of IShell.\n"
