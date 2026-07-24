@@ -36,7 +36,7 @@ static const char * get_temp_dir(void) {
     return tmp;
 }
 
-static char * ai_query_to_stream(const char *prompt, FILE *stream);
+static void ai_query_to_stream(const char *prompt, FILE *stream);
 
 static char * replace_placeholder(const char * src, const char * placeholder, const char * replacement) {
     if (!src || !placeholder) return NULL;
@@ -919,10 +919,9 @@ void ai_query_with_context(const char *prompt, const char *context) {
     }
 }
 
-char *ai_query_diagnose(const char *log_content) {
-    size_t new_prompt_len = strlen(log_content) + 1024;
+void ai_query_diagnose(const char *log_content) {
+    size_t new_prompt_len = strlen(log_content) + 512;
     char *new_prompt = malloc(new_prompt_len);
-    char *res = NULL;
     if (new_prompt != NULL) {
         snprintf(new_prompt, new_prompt_len,
                  "Auto-Diagnostics Context:\n"
@@ -930,28 +929,18 @@ char *ai_query_diagnose(const char *log_content) {
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.\n\n"
-                 "If the failure is due to a code or syntax issue in a script file, please propose a complete fix for the file. "
-                 "To do this, format your proposal at the very end of your response in this exact block format:\n\n"
-                 "PROPOSED_FIX: <filename>\n"
-                 "===NEW_CONTENT===\n"
-                 "<entire contents of the corrected file here>\n"
-                 "===END_CONTENT===\n\n"
-                 "Ensure there are no conversational remarks, commentary, or descriptions inside the PROPOSED_FIX block; only the raw content of the new corrected script. "
-                 "Do NOT output a PROPOSED_FIX block unless there is a script file that failed and you have a complete replacement for it.",
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
                  log_content);
-        res = ai_query_to_stream(new_prompt, stderr);
+        ai_query_to_stream(new_prompt, stderr);
         free(new_prompt);
     }
-    return res;
 }
 
-static char * ai_query_to_stream(const char *prompt, FILE *stream) {
+static void ai_query_to_stream(const char *prompt, FILE *stream) {
     if (strlen(gemini_api_key) == 0) {
         fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
-        return NULL;
+        return;
     }
-    char *final_response = NULL;
 
     char cwd[PATH_MAX] = "";
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
@@ -968,7 +957,7 @@ static char * ai_query_to_stream(const char *prompt, FILE *stream) {
     char * sys_prompt = load_system_prompt(os_name, cwd);
     if (sys_prompt == NULL) {
         fprintf(stderr, "\nishell: out of memory allocating system prompt\n");
-        return NULL;
+        return;
     }
 
     const char *ai_edit_val = get_shell_var("AI_EDIT");
@@ -1351,7 +1340,6 @@ static char * ai_query_to_stream(const char *prompt, FILE *stream) {
             }
         } else {
             add_history_message("assistant", response);
-            final_response = strdup(response);
             continue_agent_loop = false;
         }
 
@@ -1359,14 +1347,10 @@ static char * ai_query_to_stream(const char *prompt, FILE *stream) {
     }
 
     free(sys_prompt);
-    return final_response;
 }
 
 void ai_query(const char *prompt) {
-    char *res = ai_query_to_stream(prompt, stdout);
-    if (res != NULL) {
-        free(res);
-    }
+    ai_query_to_stream(prompt, stdout);
 }
 
 void ai_cleanup(void) {
