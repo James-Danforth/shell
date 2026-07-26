@@ -176,6 +176,11 @@ static bool collecting_func = false;
 static char *func_lines[MAX_LOOP_LINES];
 static int func_lines_count = 0;
 
+static bool collecting_write_file = false;
+static char *write_file_path = NULL;
+static char *write_file_lines[1000];
+static int write_file_lines_count = 0;
+
 // Forward declarations
 static char *expand_variables(const char *line);
 int execute_line(char *line, bool interactive, bool *ai_loaded);
@@ -1489,6 +1494,10 @@ cleanup:
         free(stdin_log);
         free(stdout_log);
         free(stderr_log);
+
+        if (interactive && status != 0 && status != -999) {
+            status = handle_command_failure(trimmed, status);
+        }
     }
     
     if (expanded_seg) free(expanded_seg);
@@ -1619,6 +1628,79 @@ static char **split_chain(const char *line, int *count, int *ops) {
 }
 
 int execute_line(char *line, bool interactive, bool *ai_loaded) {
+    if (line == NULL) return EXIT_SUCCESS;
+
+    if (strchr(line, '\n') != NULL) {
+        int status = EXIT_SUCCESS;
+        char *start = line;
+        char *newline;
+        while ((newline = strchr(start, '\n')) != NULL) {
+            *newline = '\0';
+            status = execute_line(start, interactive, ai_loaded);
+            if (status == -999) {
+                break;
+            }
+            start = newline + 1;
+        }
+        if (status != -999 && *start != '\0') {
+            status = execute_line(start, interactive, ai_loaded);
+        }
+        return status;
+    }
+
+    if (collecting_write_file) {
+        char *trimmed = line;
+        while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+        
+        size_t line_len = strlen(line);
+        if (line_len > 0 && line[line_len - 1] == '\r') {
+            line[line_len - 1] = '\0';
+        }
+        
+        trimmed = line;
+        while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+        if (strcmp(trimmed, "write_file_end") == 0) {
+            collecting_write_file = false;
+            FILE *f = fopen(write_file_path, "w");
+            if (f != NULL) {
+                for (int i = 0; i < write_file_lines_count; i++) {
+                    fputs(write_file_lines[i], f);
+                    fputs("\n", f);
+                    free(write_file_lines[i]);
+                }
+                fclose(f);
+                printf("[ishell] Successfully wrote file '%s'\n", write_file_path);
+            } else {
+                fprintf(stderr, "write_file: failed to open file '%s' for writing\n", write_file_path);
+                for (int i = 0; i < write_file_lines_count; i++) {
+                    free(write_file_lines[i]);
+                }
+            }
+            free(write_file_path);
+            write_file_path = NULL;
+            write_file_lines_count = 0;
+            return EXIT_SUCCESS;
+        }
+        if (write_file_lines_count < 1000) {
+            write_file_lines[write_file_lines_count++] = strdup(line);
+        }
+        return EXIT_SUCCESS;
+    }
+
+    char *trimmed_write = line;
+    while (*trimmed_write == ' ' || *trimmed_write == '\t') trimmed_write++;
+    if (strncmp(trimmed_write, "write_file ", 11) == 0) {
+        collecting_write_file = true;
+        write_file_path = strdup(trimmed_write + 11);
+        char *p_end = write_file_path + strlen(write_file_path) - 1;
+        while (p_end >= write_file_path && (*p_end == ' ' || *p_end == '\t' || *p_end == '\r' || *p_end == '\n')) {
+            *p_end = '\0';
+            p_end--;
+        }
+        write_file_lines_count = 0;
+        return EXIT_SUCCESS;
+    }
+
     strip_newline(line);
     
     if (strlen(line) == 0 || line[0] == '#') {
@@ -1829,7 +1911,7 @@ static void find_completions(const char *prefix, bool is_first_word) {
     matches_count = 0;
 
     if (is_first_word) {
-        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias", "unset", "edit"};
+        const char *builtins_list[] = {"cd", "exit", "help", "ls", "query", "head", "cat", "echo", "clear", "mv", "rm", "alias", "unset", "vish"};
         int num_builtins = sizeof(builtins_list) / sizeof(builtins_list[0]);
         for (int i = 0; i < num_builtins; i++) {
             if (strncmp(builtins_list[i], prefix, strlen(prefix)) == 0) {
@@ -2479,6 +2561,7 @@ static void init_default_variables(int argc, char **argv) {
     set_shell_var("ISH_AUTO_DIAGNOSE", "1");
     set_shell_var("AI_EDIT", "0");
     set_shell_var("AI_OUTPUT", "0");
+    set_shell_var("AI_AUTOFIX", "1");
 }
 
 static void source_rc_file(void) {
@@ -2528,6 +2611,12 @@ int main(int argc, char **argv) {
             load_cmd_history();
         }
     }
+    set_shell_var("ISH_INTERACTIVE", interactive ? "1" : "0");
+#ifdef _WIN32
+    SetEnvironmentVariableA("ISH_PARENT_INTERACTIVE", interactive ? "1" : "0");
+#else
+    setenv("ISH_PARENT_INTERACTIVE", interactive ? "1" : "0", 1);
+#endif
 
     char line[MAX_LINE];
     bool ai_loaded = false;
@@ -2559,8 +2648,8 @@ int main(int argc, char **argv) {
 
         strip_newline(line);
 
-        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop and NOT collecting if and NOT collecting func
-        if (!collecting_loop && !collecting_if && !collecting_func && (strlen(line) == 0 || line[0] == '#')) {
+        // Skip empty lines or comments (including shebang '#!') if NOT collecting loop, if, func, or write_file
+        if (!collecting_loop && !collecting_if && !collecting_func && !collecting_write_file && (strlen(line) == 0 || line[0] == '#')) {
             continue;
         }
 
@@ -2749,7 +2838,9 @@ int main(int argc, char **argv) {
         
         const char *auto_diag_val = get_shell_var("ISH_AUTO_DIAGNOSE");
         bool auto_diag = (auto_diag_val == NULL || strcmp(auto_diag_val, "1") == 0);
-        if (script_has_failure && auto_diag) {
+        const char *parent_interactive = getenv("ISH_PARENT_INTERACTIVE");
+        bool is_parent_interactive = (parent_interactive != NULL && strcmp(parent_interactive, "1") == 0);
+        if (script_has_failure && auto_diag && !is_parent_interactive) {
             FILE *lf = fopen(log_path, "r");
             if (lf != NULL) {
                 fseek(lf, 0, SEEK_END);
@@ -2760,7 +2851,6 @@ int main(int argc, char **argv) {
                     size_t rb = fread(log_content, 1, sz, lf);
                     log_content[rb] = '\0';
                     
-                    fprintf(stderr, "\n[IShell Auto-Diagnostics]: Analyzing command failure...\n");
                     if (!ai_loaded) {
                         if (ai_init(NULL)) {
                             ai_loaded = true;

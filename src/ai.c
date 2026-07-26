@@ -15,10 +15,13 @@
 #define dup2 _dup2
 #define fileno _fileno
 #define close _close
+#define strncasecmp _strnicmp
+#define strcasecmp _stricmp
 #else
 #include <unistd.h>
 #include <limits.h>
 #include <dirent.h>
+#include <sys/ioctl.h>
 #endif
 
 static char gemini_api_key[MAX_API_KEY_LEN] = "";
@@ -34,6 +37,77 @@ static const char * get_temp_dir(void) {
     if (!tmp) tmp = "/tmp";
 #endif
     return tmp;
+}
+
+static int get_console_width(void) {
+    int columns = 80;
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        columns = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    }
+#else
+    struct winsize w;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
+        columns = w.ws_col > 0 ? w.ws_col : 80;
+    }
+#endif
+    return columns;
+}
+
+static void print_wrapped(const char *text, FILE *stream) {
+    if (text == NULL) return;
+    int width = get_console_width();
+    if (width <= 0) width = 80;
+    
+    width -= 2; 
+    if (width < 20) width = 20;
+
+    const char *p = text;
+    while (*p != '\0') {
+        const char *next_nl = strchr(p, '\n');
+        size_t segment_len = next_nl ? (size_t)(next_nl - p) : strlen(p);
+        
+        if (segment_len == 0) {
+            fputc('\n', stream);
+            p = next_nl ? next_nl + 1 : p + segment_len;
+            continue;
+        }
+
+        size_t printed = 0;
+        while (printed < segment_len) {
+            size_t remaining = segment_len - printed;
+            if (remaining <= (size_t)width) {
+                fwrite(p + printed, 1, remaining, stream);
+                printed += remaining;
+            } else {
+                int last_space = -1;
+                for (int i = 0; i < width; i++) {
+                    if (p[printed + i] == ' ' || p[printed + i] == '\t') {
+                        last_space = i;
+                    }
+                }
+
+                if (last_space > 0) {
+                    fwrite(p + printed, 1, last_space, stream);
+                    fputc('\n', stream);
+                    printed += last_space + 1;
+                } else {
+                    fwrite(p + printed, 1, width, stream);
+                    fputc('\n', stream);
+                    printed += width;
+                }
+            }
+        }
+        
+        if (next_nl) {
+            fputc('\n', stream);
+            p = next_nl + 1;
+        } else {
+            p += segment_len;
+        }
+    }
+    fflush(stream);
 }
 
 static void ai_query_to_stream(const char *prompt, FILE *stream);
@@ -932,10 +1006,32 @@ void ai_query_diagnose(const char *log_content) {
                  "---\n"
                  "%s\n"
                  "---\n"
-                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix.",
+                 "Please explain what went wrong with the script/command based on these logs, and suggest the exact correction or fix. Keep your response extremely concise, using 2-3 bullet points max.",
                  log_content);
         ai_query_to_stream(new_prompt, stderr);
         free(new_prompt);
+    }
+}
+
+static void strip_markdown_code_block(char *text) {
+    char *start = strstr(text, "```");
+    if (start != NULL) {
+        char *p = start + 3;
+        while (*p != '\0' && *p != '\n' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        if (*p == '\n') p++;
+        else {
+            while (*p != '\0' && *p != '\n') p++;
+            if (*p == '\n') p++;
+        }
+        
+        char *end = strstr(p, "```");
+        if (end != NULL) {
+            *end = '\0';
+            memmove(text, p, strlen(p) + 1);
+            return;
+        }
     }
 }
 
@@ -944,6 +1040,9 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
         fprintf(stderr, "\nishell: Gemini API key is not initialized\n");
         return;
     }
+
+    const char *ai_out_val = get_shell_var("AI_OUTPUT");
+    int ai_output_mode = (ai_out_val != NULL) ? atoi(ai_out_val) : 0;
 
     char cwd[PATH_MAX] = "";
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
@@ -1160,6 +1259,35 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
         }
         free(json_res);
 
+        const char *ish_int_val = get_shell_var("ISH_INTERACTIVE");
+        bool interactive_mode = (ish_int_val == NULL || strcmp(ish_int_val, "1") == 0);
+
+        if (!interactive_mode) {
+            char *clean_resp = strdup(response);
+            if (strncmp(clean_resp, "ANSWER:", 7) == 0) {
+                memmove(clean_resp, clean_resp + 7, strlen(clean_resp + 7) + 1);
+            } else if (strncmp(clean_resp, "COMMAND:", 8) == 0) {
+                memmove(clean_resp, clean_resp + 8, strlen(clean_resp + 8) + 1);
+            }
+            char *p_clean = clean_resp;
+            while (*p_clean == ' ' || *p_clean == '\t') p_clean++;
+            
+            strip_markdown_code_block(p_clean);
+            
+            while (*p_clean == '\r' || *p_clean == '\n') p_clean++;
+            size_t clen = strlen(p_clean);
+            while (clen > 0 && (p_clean[clen - 1] == ' ' || p_clean[clen - 1] == '\t' || p_clean[clen - 1] == '\r' || p_clean[clen - 1] == '\n')) {
+                p_clean[clen - 1] = '\0';
+                clen--;
+            }
+            
+            fprintf(stream, "%s\n", p_clean);
+            fflush(stream);
+            free(clean_resp);
+            continue_agent_loop = false;
+            continue;
+        }
+
         bool is_command = false;
         const char * answer_content = NULL;
 
@@ -1174,9 +1302,12 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
             answer_content = response;
         }
 
-        fprintf(stream, "\n[AI Assistant]:\n");
+        if (ai_output_mode != 1 || answer_content != NULL) {
+            fprintf(stream, "\n[AI Assistant]:\n");
+        }
         if (answer_content != NULL) {
-            fprintf(stream, "%s\n\n", answer_content);
+            print_wrapped(answer_content, stream);
+            fprintf(stream, "\n\n");
             fflush(stream);
         }
 
@@ -1214,8 +1345,7 @@ static void ai_query_to_stream(const char *prompt, FILE *stream) {
 
                 char *cmd_out = NULL;
                 bool run_cmd = false;
-                const char *ai_out_val = get_shell_var("AI_OUTPUT");
-                int ai_output_mode = (ai_out_val != NULL) ? atoi(ai_out_val) : 0;
+
 
                 if (already_run) {
                     size_t msg_len = strlen(cmd) + 256;
@@ -1392,9 +1522,8 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
              "You are an expert AI code completion assistant inside a text editor.\n"
              "You are given the full text of the file and a query asking for code/text to be inserted.\n"
              "Please write code matching the file type (inferred from the filename extension). The default language if unspecified or unrecognized should always be the 'ish' shell script code.\n"
-             "Generate ONLY the code/text that must replace the ?? ... ?? query region (or be inserted there).\n"
-             "Do NOT repeat the surrounding code. Do NOT output markdown code fences (like ```c ... ```) or any explanations.\n"
-             "You must return ONLY pure code or text formatted as a comment for the file's language. If the user asks a question or asks for explanations, you must write those explanations entirely inside comments (using the comment syntax of the file's language, e.g. '#' for ish/python/bash, '//' or '/* ... */' for C/C++, etc.). Do NOT output any raw conversational text that is not commented out.\n"
+             "CRITICAL: You MUST output ONLY the direct, raw code/text that must replace the ?? ... ?? query region (or be inserted there). Do NOT wrap your output in markdown code blocks or fences (such as ```c ... ```). Do NOT include any explanations, introduction, or conversational filler. Your entire response must be the raw completed code/text itself, ready to be pasted directly into the file at the target location without syntax errors.\n"
+             "If you need to include explanations or comments, you MUST write them entirely inside comments using the file's language comment syntax (e.g. '#' for ish/python/bash, '//' or '/* ... */' for C/C++). Do NOT write any un-commented prose.\n"
              "Your output will be dropped directly into the file as is.\n\n"
              "Below is the shell environment, syntax reference, and formatting constraints that you MUST follow if you generate any shell commands or shell scripts:\n\n%s",
              sys_prompt_loaded ? sys_prompt_loaded : "");
@@ -1443,28 +1572,125 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
     snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
              gemini_model_name, gemini_api_key);
 
-    char data_arg[PATH_MAX + 4];
-    snprintf(data_arg, sizeof(data_arg), "@%s", payload_path);
+    char curl_cmd[4096];
+    snprintf(curl_cmd, sizeof(curl_cmd),
+             "curl -s -X POST \"%s\" "
+             "-H \"Content-Type: application/json\" "
+             "-d @\"%s\" > \"%s\" 2>&1",
+             url, payload_path, response_path);
+    int curl_status = system(curl_cmd);
 
-    int saved_stdout = dup(1);
-    int curl_status = -1;
-    FILE *resp_f = fopen(response_path, "w");
-    if (resp_f != NULL) {
-        dup2(fileno(resp_f), 1);
-        fclose(resp_f);
-        
-        char *curl_argv[] = {
-            "curl", "-s", "-X", "POST", url,
-            "-H", "Content-Type: application/json",
-            "-d", data_arg, NULL
-        };
-        curl_status = execute_command(curl_argv, 9);
+    remove(payload_path);
+
+    if (curl_status != 0) {
+        remove(response_path);
+        return NULL;
     }
 
-    if (saved_stdout != -1) {
-        dup2(saved_stdout, 1);
-        close(saved_stdout);
+    FILE *rf = fopen(response_path, "r");
+    if (rf == NULL) {
+        return NULL;
     }
+    fseek(rf, 0, SEEK_END);
+    long sz = ftell(rf);
+    fseek(rf, 0, SEEK_SET);
+    char *json_res = malloc(sz + 1);
+    if (json_res != NULL) {
+        size_t read_bytes = fread(json_res, 1, sz, rf);
+        json_res[read_bytes] = '\0';
+    }
+    fclose(rf);
+    remove(response_path);
+
+    if (json_res == NULL) {
+        return NULL;
+    }
+
+    char *response = extract_json_text(json_res);
+    free(json_res);
+
+    if (response != NULL) {
+        char *start = response;
+        while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') {
+            start++;
+        }
+        if (start != response) {
+            memmove(response, start, strlen(start) + 1);
+        }
+
+        if (strncasecmp(response, "ANSWER:", 7) == 0) {
+            char *p = response + 7;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            memmove(response, p, strlen(p) + 1);
+        } else if (strncasecmp(response, "COMMAND:", 8) == 0) {
+            char *p = response + 8;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            memmove(response, p, strlen(p) + 1);
+        }
+
+        strip_markdown_code_block(response);
+
+        char *final_start = response;
+        while (*final_start == ' ' || *final_start == '\t' || *final_start == '\r' || *final_start == '\n') {
+            final_start++;
+        }
+        if (final_start != response) {
+            memmove(response, final_start, strlen(final_start) + 1);
+        }
+        size_t len = strlen(response);
+        while (len > 0 && (response[len - 1] == ' ' || response[len - 1] == '\t' || response[len - 1] == '\r' || response[len - 1] == '\n')) {
+            response[len - 1] = '\0';
+            len--;
+        }
+    }
+    return response;
+}
+
+char *get_ai_response_string(const char *prompt) {
+    if (strlen(gemini_api_key) == 0) {
+        if (!ai_init(NULL)) {
+            return NULL;
+        }
+    }
+    
+    char payload_path[PATH_MAX];
+    char response_path[PATH_MAX];
+    snprintf(payload_path, sizeof(payload_path), "%s/ish_diag_payload.json", get_temp_dir());
+    snprintf(response_path, sizeof(response_path), "%s/ish_diag_response.json", get_temp_dir());
+
+    FILE *f = fopen(payload_path, "w");
+    if (f == NULL) {
+        return NULL;
+    }
+
+    fprintf(f, "{\n");
+    fprintf(f, "  \"contents\": [\n");
+    fprintf(f, "    {\n");
+    fprintf(f, "      \"role\": \"user\",\n");
+    fprintf(f, "      \"parts\": [\n");
+    
+    char *escaped_prompt = malloc(strlen(prompt) * 4 + 1);
+    json_escape(escaped_prompt, prompt, strlen(prompt) * 4 + 1);
+    fprintf(f, "        { \"text\": \"%s\" }\n", escaped_prompt);
+    free(escaped_prompt);
+    
+    fprintf(f, "      ]\n");
+    fprintf(f, "    }\n");
+    fprintf(f, "  ]\n");
+    fprintf(f, "}\n");
+    fclose(f);
+
+    char url[512];
+    snprintf(url, sizeof(url), "https://generativelanguage.googleapis.com/v1/models/%s:generateContent?key=%s", 
+             gemini_model_name, gemini_api_key);
+
+    char curl_cmd[4096];
+    snprintf(curl_cmd, sizeof(curl_cmd),
+             "curl -s -X POST \"%s\" "
+             "-H \"Content-Type: application/json\" "
+             "-d @\"%s\" > \"%s\" 2>&1",
+             url, payload_path, response_path);
+    int curl_status = system(curl_cmd);
 
     remove(payload_path);
 
@@ -1495,4 +1721,165 @@ char *ai_query_editor(const char *file_content, const char *query, const char *f
     char *response = extract_json_text(json_res);
     free(json_res);
     return response;
+}
+
+static char *extract_script_path(const char *cmd) {
+    const char *ish_ptr = strstr(cmd, ".ish");
+    if (ish_ptr == NULL) return NULL;
+    
+    const char *start = ish_ptr;
+    while (start > cmd && *(start - 1) != ' ' && *(start - 1) != '"' && *(start - 1) != '\'') {
+        start--;
+    }
+    
+    size_t len = (ish_ptr - start) + 4;
+    char *path = malloc(len + 1);
+    if (path != NULL) {
+        strncpy(path, start, len);
+        path[len] = '\0';
+    }
+    return path;
+}
+
+int handle_command_failure(const char *cmd, int exit_code) {
+    const char *inter_val = get_shell_var("ISH_INTERACTIVE");
+    bool interactive = (inter_val == NULL || strcmp(inter_val, "0") != 0);
+    if (!interactive) {
+        return exit_code;
+    }
+
+    bool is_script = (strstr(cmd, ".ish") != NULL);
+
+    if (is_script) {
+        const char *autofix_val = get_shell_var("AI_AUTOFIX");
+        bool autofix_enabled = (autofix_val == NULL || strcmp(autofix_val, "0") != 0);
+        if (!autofix_enabled) {
+            return exit_code;
+        }
+
+        char *script_path = extract_script_path(cmd);
+        if (script_path == NULL) {
+            return exit_code;
+        }
+
+        if (strlen(gemini_api_key) == 0) {
+            if (!ai_init(NULL)) {
+                free(script_path);
+                return exit_code;
+            }
+        }
+
+        char *original_code = read_file_to_string(script_path, NULL);
+        char *sess_log = get_session_log_string();
+        size_t prompt_len = (sess_log ? strlen(sess_log) : 0) + (original_code ? strlen(original_code) : 0) + strlen(script_path) + 1024;
+        char *prompt = malloc(prompt_len);
+        if (prompt == NULL) {
+            if (sess_log) free(sess_log);
+            if (original_code) free(original_code);
+            free(script_path);
+            return exit_code;
+        }
+
+        snprintf(prompt, prompt_len,
+                 "The script file '%s' failed with exit status %d.\n"
+                 "Here is the original script file content:\n"
+                 "\"\"\"\n%s\n\"\"\"\n\n"
+                 "Recent session execution logs:\n"
+                 "---\n"
+                 "%s"
+                 "---\n"
+                 "Explain what went wrong in the script and what needs to be changed to fix it. Keep your explanation extremely concise, using 2-3 bullet points max. Do NOT execute any write or python commands yet.",
+                 script_path, exit_code, original_code ? original_code : "", sess_log ? sess_log : "");
+        if (sess_log) free(sess_log);
+
+        printf("\n[IShell Script Failure Analysis]:\n");
+        char *explanation = get_ai_response_string(prompt);
+        free(prompt);
+
+        if (explanation != NULL) {
+            print_wrapped(explanation, stdout);
+            printf("\n");
+            fflush(stdout);
+
+            printf("\nApply proposed fix to script? [y/n] ");
+            fflush(stdout);
+
+            int choice_char = getchar();
+            if (choice_char != '\n' && choice_char != EOF) {
+                int ch;
+                while ((ch = getchar()) != '\n' && ch != EOF);
+            }
+            if (choice_char == 'y' || choice_char == 'Y' || choice_char == '\n') {
+                size_t apply_prompt_len = strlen(script_path) + (original_code ? strlen(original_code) : 0) + strlen(explanation) + 1024;
+                char *apply_prompt = malloc(apply_prompt_len);
+                if (apply_prompt != NULL) {
+                     snprintf(apply_prompt, apply_prompt_len,
+                              "The user has accepted your proposed fix for the script file '%s'.\n"
+                              "Here is the original script file content:\n"
+                              "\"\"\"\n%s\n\"\"\"\n\n"
+                              "Proposed Fix/Explanation:\n%s\n\n"
+                              "Please execute the COMMAND: write_file <filepath> followed by the corrected script content, and terminated with write_file_end on its own line as specified in system instructions.\n"
+                              "In your final response/answer, report ONLY the line numbers of the script that were modified or added (e.g. 'Modified lines 9-13.') without any other explanation.",
+                              script_path, original_code ? original_code : "", explanation);
+                     const char *old_ai_output = get_shell_var("AI_OUTPUT");
+                     char *old_ai_output_copy = old_ai_output ? strdup(old_ai_output) : NULL;
+                     set_shell_var("AI_OUTPUT", "1");
+                     
+                     ai_query(apply_prompt);
+                     
+                     if (old_ai_output_copy) {
+                         set_shell_var("AI_OUTPUT", old_ai_output_copy);
+                         free(old_ai_output_copy);
+                     } else {
+                         set_shell_var("AI_OUTPUT", "0");
+                     }
+                     free(apply_prompt);
+                }
+            }
+            free(explanation);
+        }
+        if (original_code) free(original_code);
+        free(script_path);
+    } else {
+        const char *auto_diag_val = get_shell_var("ISH_AUTO_DIAGNOSE");
+        bool auto_diag = (auto_diag_val == NULL || strcmp(auto_diag_val, "0") != 0);
+        if (!auto_diag) {
+            return exit_code;
+        }
+
+        if (strlen(gemini_api_key) == 0) {
+            if (!ai_init(NULL)) {
+                return exit_code;
+            }
+        }
+
+        char *sess_log = get_session_log_string();
+        size_t prompt_len = (sess_log ? strlen(sess_log) : 0) + strlen(cmd) + 1024;
+        char *prompt = malloc(prompt_len);
+        if (prompt == NULL) {
+            if (sess_log) free(sess_log);
+            return exit_code;
+        }
+
+        snprintf(prompt, prompt_len,
+                 "The command '%s' failed with exit status %d.\n"
+                 "Recent session execution logs:\n"
+                 "---\n"
+                 "%s"
+                 "---\n"
+                 "Explain what went wrong with the command, and tell the user what they should do to fix or run it correctly. Keep your explanation extremely concise, using 1-2 sentences.",
+                 cmd, exit_code, sess_log ? sess_log : "");
+        if (sess_log) free(sess_log);
+
+        printf("\n[IShell Command Failure Analysis]:\n");
+        char *explanation = get_ai_response_string(prompt);
+        free(prompt);
+        if (explanation != NULL) {
+            print_wrapped(explanation, stdout);
+            printf("\n");
+            free(explanation);
+        }
+    }
+
+    return 0;
 }

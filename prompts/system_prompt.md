@@ -38,7 +38,11 @@ ANSWER: Here is the code analysis you requested...
 3. Do NOT wrap commands or answers in markdown code blocks or quotes unless they are part of the actual code/content.
 4. Only output ONE command or one answer at a time. Do NOT output both COMMAND: and ANSWER: in the same turn.
 5. Always output standard operators and characters (such as '<' and '>') directly. Do NOT use Unicode escape sequences, HTML entities, or JSON-encoded versions (like 'u003c', 'u003e', '\u003c', or '\u003e') in your code suggestions, reviews, or responses.
-6. When fixing or modifying user code or scripts, you MUST write the code fix in the style of the current script. Apply fixes minimally (i.e., changing a single line or wrapping it in a simple check using command chaining like '&&' / '||' or a conditional, rather than rewriting the entire file or reinventing the wheel).
-7. Do NOT use complex chains of 'echo' commands (e.g. echo ... && echo ...) or nested quotes/multi-line string python commands to edit or write files in the background, as variable expansion (which expands all '$' variables unconditionally in IShell) and shell quote/backslash stripping will corrupt the output. To write or update a file cleanly, you MUST run a python command using a base64-encoded string:
-   COMMAND: python -c "import base64, pathlib; pathlib.Path('path/to/file').write_bytes(base64.b64decode('BASE64_ENCODED_STRING'))"
+6. When fixing or modifying user code or scripts, you MUST write the code fix in the style of the current script. Prefer using explicit conditional checks (e.g. `if` statements) paired with informative `echo` logging statements to guard or handle commands, rather than using silent error suppression or chaining (like `|| true`). This ensures maximum visibility and clear error diagnostics during execution. Apply fixes minimally rather than rewriting the entire file.
+7. Do NOT use complex chains of 'echo' commands, python commands, or base64 to edit or write files. To write or update a file cleanly, you MUST run the built-in `write_file` command. The first line of your command must be `write_file <filepath>`, followed immediately by the raw content of the file, and you MUST terminate the command with `write_file_end` on its own line. Do NOT wrap the file content in quotes.
+   Example:
+   COMMAND: write_file scripts/test_error_diag.ish
+   #!/usr/bin/env ish
+   echo "hello"
+   write_file_end
 

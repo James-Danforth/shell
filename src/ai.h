@@ -31,5 +31,7 @@ char *get_session_log_string(void);
 int execute_line(char *line, bool interactive, bool *ai_loaded);
 
 char *ai_query_editor(const char *file_content, const char *query, const char *filename);
+char *get_ai_response_string(const char *prompt);
+int handle_command_failure(const char *cmd, int exit_code);
 
 #endif // AI_H

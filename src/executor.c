@@ -1,6 +1,7 @@
 #include "executor.h"
 #include "editor.h"
 #include "regex_helper.h"
+#include "ai.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +33,7 @@ static int ishell_mv(char **argv, int argc);
 static int ishell_rm(char **argv, int argc);
 static int ishell_alias(char **argv, int argc);
 static int ishell_unset(char **argv, int argc);
-static int ishell_edit(char **argv, int argc);
+static int ishell_vish(char **argv, int argc);
 
 // Structure for built-in commands
 struct builtin {
@@ -56,7 +57,7 @@ static struct builtin builtins[] = {
     {"rm", ishell_rm},
     {"alias", ishell_alias},
     {"unset", ishell_unset},
-    {"edit", ishell_edit},
+    {"vish", ishell_vish},
 };
 
 static int num_builtins(void) {
@@ -725,9 +726,8 @@ static int ishell_test(char **argv, int argc) {
 
 
 
-#ifdef _WIN32
-// Helper to construct a single Windows command line string from argv
-static char *build_windows_cmdline(char **argv, int argc) {
+// Helper to construct a single command line string from argv
+static char *reconstruct_cmdline(char **argv, int argc) {
     // Determine required length
     size_t total_len = 0;
     for (int i = 0; i < argc; i++) {
@@ -757,7 +757,6 @@ static char *build_windows_cmdline(char **argv, int argc) {
     }
     return cmdline;
 }
-#endif
 
 // Main entry point for execution
 int execute_command(char **argv, int argc) {
@@ -765,78 +764,85 @@ int execute_command(char **argv, int argc) {
         return 0;
     }
 
+    int result = 0;
+    bool found_builtin = false;
+
     // 1. Check for built-in commands
     for (int i = 0; i < num_builtins(); i++) {
         if (strcmp(argv[0], builtins[i].name) == 0) {
-            return builtins[i].func(argv, argc);
+            result = builtins[i].func(argv, argc);
+            found_builtin = true;
+            break;
         }
     }
 
-    // 2. Launch external process
+    if (!found_builtin) {
+        // 2. Launch external process
 #ifdef _WIN32
-    char *cmdline = build_windows_cmdline(argv, argc);
-    if (cmdline == NULL) {
-        fprintf(stderr, "ishell: memory allocation failed for command string\n");
-        return 1;
-    }
+        char *cmdline = reconstruct_cmdline(argv, argc);
+        if (cmdline == NULL) {
+            fprintf(stderr, "ishell: memory allocation failed for command string\n");
+            return 1;
+        }
 
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        ZeroMemory(&pi, sizeof(pi));
 
-    int result = 0;
-    // CreateProcessA may modify the cmdline string, so passing a mutable char pointer
-    if (CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-        // Wait for child process to finish
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        
-        DWORD exit_code;
-        if (GetExitCodeProcess(pi.hProcess, &exit_code)) {
-            result = (int)exit_code;
+        // CreateProcessA may modify the cmdline string, so passing a mutable char pointer
+        if (CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+            // Wait for child process to finish
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            
+            DWORD exit_code;
+            if (GetExitCodeProcess(pi.hProcess, &exit_code)) {
+                result = (int)exit_code;
+            } else {
+                result = 1;
+            }
+            
+            // Clean up process handles
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
         } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND) {
+                fprintf(stderr, "ishell: command not found: %s\n", argv[0]);
+            } else {
+                fprintf(stderr, "ishell: failed to execute process (Error %lu)\n", err);
+            }
             result = 1;
         }
-        
-        // Clean up process handles
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    } else {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND) {
-            fprintf(stderr, "ishell: command not found: %s\n", argv[0]);
-        } else {
-            fprintf(stderr, "ishell: failed to execute process (Error %lu)\n", err);
-        }
-        result = 1;
-    }
 
-    free(cmdline);
-    return result;
-
+        free(cmdline);
 #else
-    pid_t pid = fork();
-    if (pid == 0) {
-        // Child process
-        if (execvp(argv[0], argv) == -1) {
-            fprintf(stderr, "ishell: command not found or execution failed: %s\n", argv[0]);
+        pid_t pid = fork();
+        if (pid == 0) {
+            // Child process
+            if (execvp(argv[0], argv) == -1) {
+                fprintf(stderr, "ishell: command not found or execution failed: %s\n", argv[0]);
+            }
+            exit(EXIT_FAILURE);
+        } else if (pid < 0) {
+            // fork error
+            perror("ishell fork failed");
+            result = 1;
+        } else {
+            // Parent process
+            int status;
+            waitpid(pid, &status, 0);
+            if (WIFEXITED(status)) {
+                result = WEXITSTATUS(status);
+            } else {
+                result = 1;
+            }
         }
-        exit(EXIT_FAILURE);
-    } else if (pid < 0) {
-        // fork error
-        perror("ishell fork failed");
-        return 1;
-    } else {
-        // Parent process
-        int status;
-        waitpid(pid, &status, 0);
-        if (WIFEXITED(status)) {
-            return WEXITSTATUS(status);
-        }
-        return 1;
-    }
 #endif
+    }
+
+    return result;
 }
 
 static int ishell_mv(char **argv, int argc) {
@@ -906,9 +912,9 @@ static int ishell_unset(char **argv, int argc) {
     return 0;
 }
 
-static int ishell_edit(char **argv, int argc) {
+static int ishell_vish(char **argv, int argc) {
     if (argc < 2) {
-        fprintf(stderr, "ishell edit: missing filename\nTry 'edit <filename>'\n");
+        fprintf(stderr, "ishell vish: missing filename\nTry 'vish <filename>'\n");
         return 1;
     }
     return launch_editor(argv[1]);
