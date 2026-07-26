@@ -122,7 +122,7 @@ The shell includes several built-in commands that run directly in the shell proc
 - `rm <file>`: Delete a file (cross-platform builtin).
 - `alias [name=val]`: Define or display command aliases.
 - `unset <var>`: Delete a shell/environment variable.
-- `edit <file>`: Open the built-in terminal text editor with inline '??' AI capabilities.
+- `vish <file>`: Open the built-in terminal text editor with inline '??' AI capabilities.
 - `help`: Print the help menu.
 - `exit`: Exits the shell.
 
